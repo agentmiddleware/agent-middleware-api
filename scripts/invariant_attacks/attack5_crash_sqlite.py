@@ -78,7 +78,7 @@ def committed_debits(wallet):
             "SELECT COUNT(*) c FROM ledger_entries WHERE wallet_id=? AND action='debit'",
             (wallet,),
         )[0]["c"]
-    except Exception:
+    except Exception:  # noqa: BLE001 -- crash-test probe: failure is the measured result, -1 returned
         return -1
 
 
@@ -194,7 +194,7 @@ def run_worker_request(request_tag, invoke, launch_hist, worker_errors, lock):
     """Record an invocation outcome, failing closed on an escaped exception."""
     try:
         response = invoke()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- worker harness: the exception is counted in worker_errors
         with lock:
             worker_errors[request_tag] += 1
         return
@@ -270,7 +270,7 @@ def main():
         for f in futs:
             try:
                 f.result(timeout=30)
-            except Exception:
+            except Exception:  # noqa: BLE001 -- worker harness: the exception is counted in worker_errors
                 with lock:
                     worker_errors["worker_future"] += 1
     stop.set()
