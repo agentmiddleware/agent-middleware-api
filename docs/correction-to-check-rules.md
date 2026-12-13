@@ -112,3 +112,45 @@ a cleanup.
 
 Required since 2026-12-12: both one-line changes landed — `PGH003` in
 `ruff.toml` and `enable_error_code = ignore-without-code` in `mypy.ini`.
+
+## Phase 3 — feature map, verification artifacts, metrics (2026-12-13)
+
+Phase 3 (PRD FR9–FR11) builds the layer that makes the rules cheap to
+live with: shared vocabulary, evidence-based review, and a trend line.
+
+### Feature map (FR9)
+
+`docs/feature-map.md` names every caller-facing AMW feature the way
+agents and Christopher should refer to it — the canonical loop
+(discover → authenticate → authorize → invoke → meter → receipt →
+audit → govern, with `delivery_uncertain` as a first-class state), what
+each feature does, its endpoints, where it lives in the code, and the
+invariant that must hold. It also records where other prose disagrees
+with the code (the stale README archive banner; receipts-as-wedge
+framing). When behavior changes, the map changes in the same PR; if the
+map and the code disagree, the code wins and the map is the bug.
+
+### Verification artifacts on PRs (FR10)
+
+Review reads verification artifacts, not intentions. The PR template
+(`.github/pull_request_template.md`) carries a **Verification** section:
+the author checks the box confirming the changed code was run, and
+pastes the commands and their output (or links the CI run/artifacts).
+The `pr_verification` job in `.github/workflows/ci.yml` runs
+`scripts/check_pr_verification.py` against the PR body on every
+pull_request event and fails the PR when the section is missing, empty,
+or still holds the template placeholder. Push events skip the job — no
+PR body exists there. Unit tests: `tests/test_check_pr_verification.py`.
+
+### Metrics (FR11)
+
+`python scripts/correction_metrics.py [--github] [--output PATH]`
+regenerates the metrics report: corrections logged and converted (from
+`docs/correction-log.md`), current report-only violation counts per
+rule against the Phase 1/Phase 2 baselines, and — with `--github` —
+merged and revert PR counts for a trailing 30-day window via the GitHub
+connector. A measurement that cannot be taken is reported as "not
+measured" with the reason, never as zero; a Ruff run that errors (for
+example an unparseable config) is a failed measurement, not a clean
+result. The current snapshot lives in `docs/correction-metrics.md`;
+regenerate it when a rule graduates or a correction is converted.
