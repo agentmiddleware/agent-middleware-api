@@ -1,0 +1,38 @@
+name: Correction checks — report only
+
+# AMW correction-to-check loop (docs/correction-to-check-rules.md).
+#
+# This workflow is deliberately NOT a required check: every step is
+# continue-on-error and the job always succeeds. It exists so the counts
+# trend is visible on every PR while the rules are report-only.
+#
+# A rule graduates out of this workflow into the blocking `lint` job in
+# ci.yml only on Christopher's individual approval for that rule. Do not
+# add this workflow to branch protection.
+
+on:
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  correction_checks_report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: python -m pip install ruff
+
+      - name: Run correction-to-check rules (report-only)
+        continue-on-error: true
+        run: python scripts/run_correction_checks.py
