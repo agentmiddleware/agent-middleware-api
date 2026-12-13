@@ -510,7 +510,7 @@ async def _check_sentinel(simulation_modes: dict[str, bool]) -> dict[str, Any]:
             # never transmit the Sentinel API key.
             resp = await http.get(health_url)
             resp.raise_for_status()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- dependency-probe boundary: failure is reported as status down without echoing the configured origin or any credential
         # Do not let transport exceptions echo a configured origin or embedded
         # credential into the full dependency report.
         return {"status": "down", "reason": "human_approval_unavailable"}
