@@ -635,7 +635,7 @@ class ReplanGuard:
             except Exception:
                 await self._drop_client(client)
                 raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- release failure is warning-logged with the exception type; the lock and velocity stay recorded until the window expires
             logger.warning(
                 "replan_guard_release_failed: lock and velocity stay recorded "
                 "until the window expires (%s)",
