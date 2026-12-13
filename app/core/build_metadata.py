@@ -35,7 +35,7 @@ def get_build_commit_sha() -> str | None:
     if _BUILD_SHA_FILE.exists():
         try:
             candidates.append(_BUILD_SHA_FILE.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 -- build-metadata probe is best-effort; absence falls back to the default metadata below
             pass
 
     # Do NOT read BUILD_COMMIT_SHA from env - it may be a stale service variable
