@@ -32,8 +32,15 @@ from pathlib import Path
 # If this text is still in the body, the author did not paste evidence.
 PLACEHOLDER = "Replace this line with the commands you ran and what they printed."
 
+# The exact checkbox label shipped in .github/pull_request_template.md.
+# The label alone is boilerplate; text after it on the same line (for
+# example "- [x] pytest -q → 6 passed") is evidence and counts.
+TEMPLATE_CHECKBOX_LABEL = (
+    "I ran the changed code (tests, linters, or a live run) — not just wrote it"
+)
+
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
-_CHECKBOX_ONLY = re.compile(r"^\s*[-*]\s*\[[ xX]\]\s*.*$")
+_CHECKBOX = re.compile(r"^\s*[-*]\s*\[[ xX]\]\s*(.*?)\s*$")
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 FIX_MESSAGE = (
@@ -70,11 +77,21 @@ def find_verification_section(body: str) -> str | None:
 
 
 def substantive_content(section: str) -> str:
-    """Strip boilerplate (comments, checkbox-only lines) from a section."""
+    """Strip boilerplate from a section, keeping real evidence text.
+
+    HTML comments go. A task-list line contributes whatever text follows
+    the checkbox marker — except a bare marker, or the PR template's own
+    checkbox label on its own, which are boilerplate, not evidence.
+    """
     without_comments = _HTML_COMMENT.sub("", section)
     kept = []
     for line in without_comments.splitlines():
-        if _CHECKBOX_ONLY.match(line):
+        match = _CHECKBOX.match(line)
+        if match is not None:
+            remainder = match.group(1)
+            if remainder in ("", TEMPLATE_CHECKBOX_LABEL, PLACEHOLDER):
+                continue
+            kept.append(remainder)
             continue
         kept.append(line)
     return "\n".join(kept).strip()
