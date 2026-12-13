@@ -428,7 +428,7 @@ async def validate_upstream_url(
                 )
         except UpstreamMcpConfigurationError:
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001 -- DNS resolution failure of any kind is converted to UpstreamMcpConfigurationError
             raise UpstreamMcpConfigurationError(
                 "MCP_UPSTREAM_URL host could not be resolved"
             ) from None
@@ -899,7 +899,7 @@ class UpstreamMcpAdapter:
                     )
         except UpstreamMcpConfigurationError:
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001 -- response read failure is converted, per the response guard's rejection code, to a typed UpstreamMcpConfigurationError
             if response_guard.rejection_code == "upstream_response_too_large":
                 raise UpstreamMcpConfigurationError(
                     "upstream MCP response exceeds the configured size limit"
@@ -1070,7 +1070,7 @@ class UpstreamMcpAdapter:
                 except UpstreamMcpDispatchClaimUnavailableError as exc:
                     dispatch_claim_unavailable = exc
                     raise
-                except Exception:
+                except Exception:  # noqa: BLE001 -- dispatch checkpoint failure of any kind is converted to UpstreamMcpPreDispatchError before dispatch starts
                     raise UpstreamMcpPreDispatchError(
                         "upstream_dispatch_checkpoint_failed"
                     ) from None
@@ -1174,7 +1174,7 @@ class UpstreamMcpAdapter:
                 raise UpstreamMcpDeliveryUncertainError() from None
             else:
                 raise UpstreamMcpPreDispatchError() from None
-        except Exception:
+        except Exception:  # noqa: BLE001 -- session cleanup failure is classified by dispatch state: logged, re-raised as claim contention, or converted to delivery-uncertain/pre-dispatch errors; never swallowed
             if dispatch_claim_unavailable is not None:
                 # Session cleanup must never erase expected claim contention:
                 # doing so would misclassify the loser as refundable and let it
@@ -1382,7 +1382,7 @@ class UpstreamMcpStatusProbe:
             raise UpstreamStatusProbeError(
                 response_guard.rejection_code or "upstream_response_invalid"
             ) from None
-        except Exception:
+        except Exception:  # noqa: BLE001 -- status probe transport failure is converted to UpstreamStatusProbeError carrying the response guard's rejection code
             if response_guard.rejection_code is not None:
                 raise UpstreamStatusProbeError(response_guard.rejection_code) from None
             raise UpstreamStatusProbeError("upstream_status_unreachable") from None

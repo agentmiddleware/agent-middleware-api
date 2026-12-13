@@ -158,7 +158,7 @@ def committed_debits(wallet):
             "SELECT COUNT(*) c FROM ledger_entries WHERE wallet_id=? AND action='debit'",
             (wallet,),
         )[0]["c"]
-    except Exception:
+    except Exception:  # noqa: BLE001 -- crash-test probe: failure is the measured result, -1 returned
         return -1
 
 
@@ -561,7 +561,7 @@ def main():
                 started_by_vector[tag] += 1
             try:
                 jobs[i][1]()
-            except Exception:
+            except Exception:  # noqa: BLE001 -- harness job runner: an escaping exception is counted in worker_errors as a harness failure (see comment in body)
                 # attacklib turns expected connection resets into status=None.
                 # Any exception escaping a job is therefore a harness failure,
                 # not evidence that an authorization invariant held.
@@ -601,7 +601,7 @@ def main():
         for f in futs:
             try:
                 f.result(timeout=60)
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 -- teardown path: the stop event is set immediately after; the exception cannot change the outcome
                 pass
     stop.set()
     kt.join()

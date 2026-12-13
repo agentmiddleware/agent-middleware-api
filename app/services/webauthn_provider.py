@@ -308,7 +308,7 @@ class WebAuthnProvider:
                     **options_dict,
                     "timeout": self._timeout_ms,
                 }
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- py_webauthn failure is logged and the manual options fallback is used
                 logger.warning(
                     f"py_webauthn options generation failed, using manual: {e}"
                 )
@@ -693,7 +693,7 @@ class WebAuthnProvider:
             )
             return True, new_sign_count
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 -- verification failure is logged and reported as (False, 0)
             logger.warning(f"WebAuthn verification failed: {e}")
             return False, 0
 

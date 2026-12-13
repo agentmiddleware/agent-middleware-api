@@ -56,7 +56,7 @@ class _FilteredSpan:
             return
         try:
             self._span.set_attribute(key, value)
-        except Exception:
+        except Exception:  # noqa: BLE001 -- span wrapper failure is logged once via _log_tracing_failure_once and skipped; telemetry must never break the wrapped call
             _log_tracing_failure_once()
             return
 
@@ -88,7 +88,7 @@ def otel_packages_available() -> bool:
         import opentelemetry.exporter.otlp.proto.http.trace_exporter  # noqa: F401
         import opentelemetry.sdk.trace  # noqa: F401
         import opentelemetry.trace  # noqa: F401
-    except Exception:
+    except Exception:  # noqa: BLE001 -- optional OpenTelemetry import probe: a broken install can raise more than ImportError, and any failure means tracing is unavailable, so it returns False
         return False
     return True
 
@@ -99,7 +99,7 @@ def tracing_enabled() -> bool:
         if not get_settings().OTEL_TRACING_ENABLED:
             return False
         return otel_packages_available()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- tracing availability probe: any failure means tracing is disabled, so it returns False rather than failing the caller
         return False
 
 
@@ -139,7 +139,7 @@ def note(
             continue
         try:
             setter(key, value)
-        except Exception:
+        except Exception:  # noqa: BLE001 -- span start failure is logged once and yields the no-op span; telemetry must never break the governed call
             _log_tracing_failure_once()
             return
 
@@ -211,7 +211,7 @@ class _FailOpenSpan:
         try:
             self._context_manager = self._opener()
             span = self._context_manager.__enter__()
-        except Exception:
+        except Exception:  # noqa: BLE001 -- span enter failure is logged once and falls back to the no-op span
             _log_tracing_failure_once()
             self._context_manager = None
             self._entered = False
@@ -223,7 +223,7 @@ class _FailOpenSpan:
         if self._entered and self._context_manager is not None:
             try:
                 self._context_manager.__exit__(exc_type, exc, tb)
-            except Exception:
+            except Exception:  # noqa: BLE001 -- span exit failure is logged once and returns False so the body exception is never masked
                 _log_tracing_failure_once()
         return False
 
@@ -261,7 +261,7 @@ async def start_span(
     """
     try:
         active = name in _SPAN_NAMES and tracing_enabled()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- tracer startup failure is logged as otel_tracing_unavailable and tracing is disabled for the call
         logger.warning("otel_tracing_unavailable")
         active = False
     if not active:
@@ -283,7 +283,7 @@ async def start_span(
         if name == "mcp.upstream_dispatch" and span is not _NOOP:
             try:
                 propagate = _PROPAGATE.set(True)
-            except Exception:
+            except Exception:  # noqa: BLE001 -- span annotation failure is logged once and dropped; the governed call's outcome is unaffected
                 _log_tracing_failure_once()
                 propagate = None
         try:
@@ -299,7 +299,7 @@ async def start_span(
             if propagate is not None:
                 try:
                     _PROPAGATE.reset(propagate)
-                except Exception:
+                except Exception:  # noqa: BLE001 -- span annotation failure is logged once and dropped; telemetry never fails the call
                     _log_tracing_failure_once()
 
 
@@ -347,7 +347,7 @@ def inject_w3c_traceparent(carrier: Any) -> None:
         from opentelemetry.propagate import inject
 
         inject(carrier)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- traced-span wrapper failure is logged once; tracing is best-effort and must not fail the wrapped call
         _log_tracing_failure_once()
         return
 
@@ -366,7 +366,7 @@ class TracingMiddleware:
     ) -> None:
         try:
             active = scope.get("type") == "http" and tracing_enabled()
-        except Exception:
+        except Exception:  # noqa: BLE001 -- middleware tracer startup failure is logged as otel_tracing_unavailable and the request proceeds untraced
             logger.warning("otel_tracing_unavailable")
             active = False
         if not active:
@@ -402,6 +402,6 @@ def install_tracing(app: Any) -> None:
             return
         _ensure_configured()
         app.add_middleware(TracingMiddleware)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- tracing provider install failure is logged as otel_tracing_install_failed and tracing stays disabled
         logger.warning("otel_tracing_install_failed")
         return

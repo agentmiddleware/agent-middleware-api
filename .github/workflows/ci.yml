@@ -819,6 +819,13 @@ jobs:
 
       - name: Run ruff format check
         run: ruff format --check .
+      # Correction-to-check Rule 2 (graduated 2026-12-12): no literal tool
+      # names in permit-minting code. A permit must name the tool by its
+      # registry public ID, resolved from the registry at runtime — the
+      # Dec 12 permit-kit mistake this guards against is in the script's
+      # docstring. --strict makes findings block the merge.
+      - name: Check literal tool names in permit code (correction Rule 2)
+        run: python scripts/check_literal_tool_names.py --strict
 
       - name: Run mypy
         run: mypy app/

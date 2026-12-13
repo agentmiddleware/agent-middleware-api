@@ -256,7 +256,7 @@ async def test_max_calls_cap_holds_when_both_reservations_validate_first(
                 estimated_credits=Decimal("1"),
                 key_id=provisioned["key_id"],
             )
-        except Exception as exc:  # surfaced below as a failure, not swallowed
+        except Exception as exc:  # noqa: BLE001 -- worker exceptions are captured into results and surfaced as test failures below, not swallowed; prior comment: surfaced below as a failure, not swallowed
             results[index] = exc
 
     with anyio.fail_after(90):

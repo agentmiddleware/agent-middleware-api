@@ -169,7 +169,7 @@ async def demo_simulation():
 async def main():
     try:
         await demo_simulation()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 -- example script: the error is printed with operator guidance
         print(f"\nError: {e}")
         print("Make sure the B2A API is running at http://localhost:8000")
         print("Or set B2A_API_URL environment variable.")

@@ -468,7 +468,7 @@ async def _finalize_awi_http(
             )
             ctx.finalized = True
             return body
-        except Exception:
+        except Exception:  # noqa: BLE001 -- finalize retry: a failure retries with backoff and raises 503 awi_finalization_incomplete on the last attempt rather than overwriting a committed receipt
             if attempt == 2:
                 # Do not overwrite a committed receipt with a different error
                 # outcome. The charged owner remains held for reconciliation.

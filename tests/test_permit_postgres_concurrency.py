@@ -2151,7 +2151,7 @@ async def test_concurrent_provisioning_never_overdraws_in_postgres() -> None:
                 agent_id=f"pg-conc-{index}-{uuid.uuid4().hex[:6]}",
                 budget_credits=Decimal("100"),
             )
-        except Exception as exc:  # refusal is a valid outcome, not a failure
+        except Exception as exc:  # refusal is a valid outcome, not a failure  # noqa: BLE001 -- the exception is the value under test and is returned to the assertion (see trailing comment)
             return exc
 
     results = await asyncio.gather(*(provision(i) for i in range(6)))
@@ -2194,7 +2194,7 @@ async def test_concurrent_transfers_conserve_credits_in_postgres() -> None:
                 to_wallet_id=dest.wallet_id,
                 amount=Decimal("100"),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- the exception is the value under test and is returned to the assertion
             return exc
 
     results = await asyncio.gather(*(move() for _ in range(5)))
@@ -2232,7 +2232,7 @@ async def test_concurrent_reclaims_credit_the_parent_once_in_postgres() -> None:
     async def reclaim() -> object:
         try:
             return await money.reclaim_child_wallet(child.wallet_id)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- the exception is the value under test and is returned to the assertion
             return exc
 
     results = await asyncio.gather(*(reclaim() for _ in range(3)))

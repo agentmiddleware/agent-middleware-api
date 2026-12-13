@@ -1,0 +1,33 @@
+# Report-only Ruff ruleset for the AMW correction-to-check loop.
+#
+# This file is NOT the project's Ruff config. The blocking config stays in
+# ruff.toml at the repo root (select = ["F"]) and is unchanged: nothing in
+# this file can fail CI or a local `ruff check .`.
+#
+# Run it explicitly, always with --exit-zero so it reports and never blocks:
+#
+#   ruff check --config tools/correction_checks/ruff-report-only.toml \
+#       --exit-zero --statistics app/
+#
+# or via the runner:  python scripts/run_correction_checks.py
+#
+# Each rule here started as a repeated human correction of an agent. The
+# point of the report is the count trend, per docs/correction-to-check-rules.md.
+# A rule graduates to the blocking ruff.toml only on Christopher's individual
+# approval for that rule.
+[lint]
+select = [
+    # Rule 1: blind except. Catching `Exception` (or a bare except) hides the
+    # root cause and is the pattern agents copy most. Fix by narrowing to the
+    # exception you actually expect, or log/re-raise with context — never
+    # silence it. See docs/correction-to-check-rules.md rule 1.
+    "BLE001",
+    # Rule 1 companion: silent handlers. `except ...: pass` / `: continue`
+    # swallow failures entirely. Log, re-raise, or handle — do not swallow.
+    "S110",
+    "S112",
+    # Rule 3: `# type: ignore` must carry an error code, e.g.
+    # `# type: ignore[attr-defined]`. An uncoded ignore suppresses the checker
+    # without saying what was suppressed. See rule 3 in the doc above.
+    "PGH003",
+]

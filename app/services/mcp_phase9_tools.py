@@ -498,7 +498,7 @@ def register_default_mcp_services():
                 logger.info(
                     f"Registered default MCP service: {service_def['service_id']}"
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- default-service registration is best-effort and the failure is logged
                 logger.warning(
                     f"Failed to register default service {service_def['service_id']}: {e}"
                 )

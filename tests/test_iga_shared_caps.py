@@ -117,7 +117,7 @@ async def _iga_shared_env(monkeypatch, iga_redis_server):
         client = await get_durable_state().shared_redis()
         if client is not None:
             await client.flushdb()
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 -- test teardown: durable state may already be closed; teardown proceeds to reset the remaining fixtures
         pass
     await close_durable_state()
     get_settings.cache_clear()

@@ -201,7 +201,7 @@ async def test_reclaiming_a_child_twice_cannot_mint_credits(
         )
         try:
             state["second"] = await money.reclaim_child_wallet(child_id)
-        except Exception as exc:  # a refusal is a correct outcome here
+        except Exception as exc:  # a refusal is a correct outcome here  # noqa: BLE001 -- the exception is captured into state for assertion (see trailing comment)
             state["second"] = exc
 
     monkeypatch.setattr(
@@ -212,7 +212,7 @@ async def test_reclaiming_a_child_twice_cannot_mint_credits(
 
     try:
         state["first"] = await money.reclaim_child_wallet(child_id)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- the exception is captured into state for assertion
         state["first"] = exc
 
     assert state.get("fired"), "the interleave never ran — the test proved nothing"

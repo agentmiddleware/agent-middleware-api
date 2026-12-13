@@ -904,7 +904,7 @@ async def handle_messages(
                     "error": error_payload,
                 }
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 -- gateway boundary: any handler failure is marked failed and returned as a JSON-RPC internal_error response
             mark_current_request(gateway_outcome="failed", reason_code="internal_error")
             return JSONResponse(
                 {
@@ -2261,7 +2261,7 @@ async def _execute_registered_tool_inner(
         # still falls through to the warning.
         if category.value in SERVICE_NAMES:
             simulation = is_simulation(category.value)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- runtime-mode probe failure is warning-logged as runtime_mode_check_failed and defaults to real-effects mode instead of being swallowed silently
         # Default to real-effects (simulation=False) but surface the
         # misconfiguration instead of swallowing it silently.
         logger.warning(
@@ -3228,7 +3228,7 @@ async def _execute_registered_tool_inner(
             if idem_begin is not None
             else None,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 -- best-effort insight capture after a charged local invocation: a failure cannot affect the charge, so it is swallowed by design
         # Insight capture cannot affect a charged local invocation.
         pass
     try:
@@ -3278,7 +3278,7 @@ async def _execute_registered_tool_inner(
                         **_approval_metadata(approval_check),
                     },
                 )
-            except Exception as audit_exc:
+            except Exception as audit_exc:  # noqa: BLE001 -- refund audit failure is error-logged and folded into the diagnostic error string; the refund failure itself still propagates
                 diagnostic_error = f"{diagnostic_error}; audit_failed:{audit_exc}"
                 error = f"{error}; audit_failed"
                 logger.error(
@@ -3328,7 +3328,7 @@ async def _execute_registered_tool_inner(
                             **_approval_metadata(approval_check),
                         },
                     )
-                except Exception as audit_exc:
+                except Exception as audit_exc:  # noqa: BLE001 -- pending-refund audit failure is error-logged; the GovernedToolError still raises
                     logger.error(
                         "Failed to audit pending MCP refund reconciliation for %s: %s",
                         charge_result.entry_id,
@@ -3531,7 +3531,7 @@ async def _execute_registered_tool_inner(
                 )
             last_exc = None
             break
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- finalize retry loop: the failure is recorded in last_exc, warning-logged per attempt, and retried or surfaced after the final attempt
             last_exc = exc
             if attempt == finalize_attempts:
                 break
@@ -5390,7 +5390,7 @@ async def invoke_tool(
         if message.startswith("Tool not executable"):
             raise HTTPException(status_code=501, detail=message)
         raise HTTPException(status_code=400, detail=message)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- invoke boundary: any failure is marked failed and returned as an internal_error tool result
         mark_current_request(gateway_outcome="failed", reason_code="internal_error")
         return _internal_error_tool_result(
             exc, surface="/mcp/tools/{service_id}/invoke"

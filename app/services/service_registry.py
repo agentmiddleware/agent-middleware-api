@@ -180,7 +180,7 @@ def extract_schema_from_callable(
 
         return input_schema, output_schema
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 -- schema extraction is best-effort: failure is logged and (None, None) returned
         logger.warning(f"Failed to extract schema from {func}: {e}")
         return None, None
 

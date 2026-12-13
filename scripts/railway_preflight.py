@@ -487,7 +487,7 @@ def _is_catalog_refusal(response: "httpx.Response") -> bool:
     """
     try:
         body = response.json()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- preflight probe: any failure means the catalog-refusal check reads as not refused (False)
         return False
     detail = body.get("detail") if isinstance(body, dict) else None
     return isinstance(detail, dict) and detail.get("error") == _CATALOG_REFUSAL_ERROR
@@ -508,7 +508,7 @@ def check_live(
         resp = httpx.get(f"{base}/health/dependencies", timeout=30)
         resp.raise_for_status()
         body = resp.json()
-    except Exception as exc:  # network, non-2xx, or non-JSON — all disqualifying
+    except Exception as exc:  # noqa: BLE001 -- preflight check: a health/dependencies fetch failure is printed as unreachable and fails the check; prior comment: network, non-2xx, or non-JSON — all disqualifying
         print(f"{BAD} {base}/health/dependencies unreachable: {exc}")
         return False
 
@@ -610,7 +610,7 @@ def check_live(
     for path in _LOCKED_CATALOG_PATHS:
         try:
             catalog_resp = httpx.get(f"{base}{path}", timeout=30)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- per-path catalog check failure is appended to failures with its cause and the preflight continues
             failures.append(
                 f"{path} could not be checked for the locked-down catalog "
                 f"posture: {exc}"
@@ -645,7 +645,7 @@ def check_live(
             liveness_resp = httpx.get(f"{base}/health", timeout=30)
             liveness_resp.raise_for_status()
             identity_reports.append(("/health", liveness_resp.json()))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- per-base health fetch failure is appended to failures with its cause
             failures.append(f"{base}/health unreachable: {exc}")
 
     if expected_version is not None:
@@ -703,7 +703,7 @@ def check_live(
             )
             keys_resp.raise_for_status()
             key_document = keys_resp.json()
-        except Exception:
+        except Exception:  # noqa: BLE001 -- trust-key document fetch failure is appended to failures as unverifiable
             failures.append(
                 "public trust-key document is unavailable; cannot verify the "
                 "expected signing key id"
@@ -813,7 +813,7 @@ def check_runtime_posture() -> bool:
         )
 
         settings = Settings(_env_file=None)  # type: ignore[call-arg]
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- runtime configuration resolution failure is printed with the exception type and fails the check
         print(
             f"{BAD} runtime posture: unable to resolve the runtime "
             f"configuration ({type(exc).__name__})"
@@ -1037,7 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
         except ManifestError as exc:
             print(f"{BAD} customer manifest: {exc}")
             return 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- checkout provenance resolution failure is printed with its cause and returns 1
             # Keep the cause: a missing dependency (no ``alembic`` on the
             # interpreter running this script) reads as a git problem otherwise.
             print(
@@ -1093,7 +1093,7 @@ def main(argv: list[str] | None = None) -> int:
         if database_url:
             try:
                 results.append(check_db(database_url))
-            except Exception:
+            except Exception:  # noqa: BLE001 -- migration parity database check failure is printed as a failed check and recorded in results
                 source = "DATABASE_PUBLIC_URL" if args.public_db else "DATABASE_URL"
                 print(
                     f"{BAD} migration parity: {source} connection or schema "

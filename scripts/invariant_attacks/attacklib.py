@@ -116,7 +116,7 @@ def http(
     except urllib.error.HTTPError as e:
         raw = e.read().decode()
         status = e.code
-    except Exception as e:  # connection reset etc. (crash test)
+    except Exception as e:  # connection reset etc. (crash test)  # noqa: BLE001 -- crash-test helper: connection failure is the measured result, status None returned
         return {
             "status": None,
             "error": repr(e),
@@ -125,7 +125,7 @@ def http(
     out = {"status": status, "latency_ms": round((time.time() - t0) * 1000, 1)}
     try:
         out["json"] = json.loads(raw)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- raw body is kept on parse failure and returned to the caller
         out["text"] = raw
     return out
 
@@ -213,11 +213,11 @@ def receipt_of(resp: dict):
     j = resp.get("json") or {}
     try:
         return j["result"]["receipt"]
-    except Exception:
+    except Exception:  # noqa: BLE001, S110 -- receipt probe: first shape missed, the error shape is tried immediately below
         pass
     try:
         return j["error"]["data"]["receipt"]
-    except Exception:
+    except Exception:  # noqa: BLE001 -- receipt probe returns None when neither shape carries a receipt, by contract
         return None
 
 
@@ -315,6 +315,6 @@ def notes_count_for(marker: str | None = None) -> int:
         try:
             if marker in json.loads(ln).get("text", ""):
                 n += 1
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 -- counter probe returns the count gathered so far on failure
             pass
     return n

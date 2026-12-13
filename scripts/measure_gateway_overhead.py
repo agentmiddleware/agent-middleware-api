@@ -207,7 +207,7 @@ def _provenance() -> dict[str, Any]:
                 text=True,
                 check=True,
             ).stdout.strip()
-        except Exception:
+        except Exception:  # noqa: BLE001 -- measurement probe script: a git command failure reports the version as 'unknown'
             return "unknown"
 
     def version(name: str) -> str:
@@ -223,7 +223,7 @@ def _provenance() -> dict[str, Any]:
             text=True,
             check=True,
         ).stdout.strip()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- measurement probe script: a CPU probe failure falls back to platform.processor() or 'unknown'
         cpu = platform.processor() or "unknown"
     return {
         "git_head": git("rev-parse", "HEAD"),

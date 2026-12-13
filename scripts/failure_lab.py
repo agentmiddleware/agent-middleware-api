@@ -727,7 +727,7 @@ class DirectCaller:
                                 seconds=DIRECT_CALL_TIMEOUT_SECONDS
                             ),
                         )
-        except Exception as exc:  # the lost response surfaces here
+        except Exception as exc:  # the lost response surfaces here  # noqa: BLE001 -- the lost response is the measured outcome and is classified in the lines below
             latency_ms = (time.perf_counter() - started) * 1000
             kind = "response_lost" if _is_transport_loss(exc) else "error"
             attempt = Attempt(

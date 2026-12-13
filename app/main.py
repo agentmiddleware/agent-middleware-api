@@ -443,7 +443,7 @@ async def lifespan(app: FastAPI):
             except asyncio.CancelledError:
                 logger.info("cleanup_task_stopped")
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- shutdown cleanup is best-effort and the failure is logged
                 logger.warning("cleanup_error", error=str(e))
 
     cleanup_task = asyncio.create_task(periodic_cleanup())
@@ -1341,7 +1341,7 @@ async def health_ready():
         state_report = await asyncio.wait_for(
             get_durable_state().health_report(), timeout=CHECK_TIMEOUT_SECONDS
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 -- health check boundary: a state-store probe failure is reported in the checks payload as backend unknown/down, not raised
         state_report = {"ok": False, "backend": "unknown"}
     checks["state_store"] = {
         "status": "up" if state_report.get("ok", False) else "down",

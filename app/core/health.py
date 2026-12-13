@@ -75,7 +75,7 @@ async def _run_check(
             "status": "down",
             "error": f"timeout after {CHECK_TIMEOUT_SECONDS}s",
         }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- dependency failures are logged and returned without sensitive details
         # Driver messages name internal hosts, ports, and database roles, and
         # /health/dependencies is unauthenticated. The report carries only the
         # exception class; the full text goes to the operator log.
@@ -191,7 +191,7 @@ async def _drop_liveness_client() -> None:
         return
     try:
         await asyncio.wait_for(client.aclose(), timeout=LIVENESS_REDIS_TIMEOUT_SECONDS)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- client cleanup is best effort and logs failures
         logger.debug("closing the liveness Redis client failed", exc_info=True)
 
 
@@ -246,7 +246,7 @@ async def _ping_liveness_redis(redis_url: str) -> str:
         await asyncio.wait_for(
             _liveness_client.ping(), timeout=LIVENESS_REDIS_TIMEOUT_SECONDS
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- liveness probe logs failures and reports Redis down
         status = "down"
         logger.warning(
             "liveness Redis ping failed (%s)", type(exc).__name__, exc_info=True
@@ -429,7 +429,7 @@ async def _check_signing_key() -> dict[str, Any]:
         }:
             error = "signing_key_unavailable"
         return {"status": "down", "state": "invalid", "error": error}
-    except Exception:
+    except Exception:  # noqa: BLE001 -- signing readiness fails closed without exposing configuration details
         logger.debug("signing key configuration check raised", exc_info=True)
         return {
             "status": "down",
@@ -510,7 +510,7 @@ async def _check_sentinel(simulation_modes: dict[str, bool]) -> dict[str, Any]:
             # never transmit the Sentinel API key.
             resp = await http.get(health_url)
             resp.raise_for_status()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- dependency-probe boundary: failure is reported as status down without echoing the configured origin or any credential
         # Do not let transport exceptions echo a configured origin or embedded
         # credential into the full dependency report.
         return {"status": "down", "reason": "human_approval_unavailable"}

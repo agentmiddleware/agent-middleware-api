@@ -175,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     except VerificationError as exc:
         print(f"could not load key set: {exc}", file=sys.stderr)
         return EXIT_UNDETERMINED
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- key-set load failure is reported on stderr and returns EXIT_UNDETERMINED
         print(f"could not load key set: {exc}", file=sys.stderr)
         return EXIT_UNDETERMINED
 

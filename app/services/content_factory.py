@@ -149,7 +149,7 @@ def _row_to_pipeline(
     if row.hook_json:
         try:
             hook = ContentHook.model_validate_json(row.hook_json)
-        except Exception:
+        except Exception:  # noqa: BLE001 -- optional stored hook: unparseable hook_json leaves hook=None by design
             hook = None
 
     try:
@@ -196,7 +196,7 @@ def _row_to_campaign(row: ContentCampaignModel) -> LiveCampaign:
             for h in json.loads(row.hooks_json) or []:
                 try:
                     hooks.append(ContentHook.model_validate(h))
-                except Exception:
+                except Exception:  # noqa: BLE001, S112 -- per-item parse loop: one bad item is skipped, the remaining items still process
                     continue
         except json.JSONDecodeError:
             pass
@@ -1066,7 +1066,7 @@ class ContentFactory:
             await self.store.create_pipeline(pipeline)
             logger.info(f"Pipeline {pipeline_id}: {len(pieces)} pieces generated")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 -- pipeline failure is recorded in the pipeline status and logged
             pipeline.status = "failed"
             logger.error(f"Pipeline {pipeline_id} failed: {e}")
             try:

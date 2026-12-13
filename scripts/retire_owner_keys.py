@@ -237,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     except OwnerKeyRetirementError as exc:
         print(f"{BAD} {exc}", file=sys.stderr)
         return 1
-    except Exception:
+    except Exception:  # noqa: BLE001 -- scrub/verification failure is printed as a failure, not swallowed
         print(
             f"{BAD} {connection_kind} database scrub or verification failed",
             file=sys.stderr,

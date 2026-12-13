@@ -182,7 +182,7 @@ class EventStore:
                         ingested_at=now,
                     )
                 )
-            except Exception as exc:  # pragma: no cover — validation is upstream
+            except Exception as exc:  # pragma: no cover — validation is upstream  # noqa: BLE001 -- per-item validation failure is collected into the errors list (see pragma note)
                 errors.append({"index": i, "error": str(exc)})
 
         async with factory() as session:
@@ -764,7 +764,7 @@ class AutonomousPM:
                     new_anomalies = await self.detector.analyze()
                     if new_anomalies:
                         logger.info(f"Detected {len(new_anomalies)} new anomalies")
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 -- long-running anomaly loop: failure is logged and the loop continues after its sleep
                     logger.error(f"Anomaly analysis error: {e}")
                 await asyncio.sleep(interval_seconds)
 

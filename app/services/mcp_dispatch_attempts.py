@@ -1603,7 +1603,7 @@ class McpDispatchAttemptService:
                     attempt_id=attempt.attempt_id,
                     outcome_state=getattr(attempt, "state", None),
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 -- setting span attributes cannot change send authority or block the dispatch claim, so a failure is swallowed by design
                 # Span attributes cannot change send authority or block the claim.
                 pass
             try:
@@ -1613,7 +1613,7 @@ class McpDispatchAttemptService:
                     tool=attempt.public_tool_id,
                     logical_operation_id=attempt.idempotency_record_id,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 -- insight capture cannot change send authority or trigger a redispatch, so a failure is swallowed by design
                 # Insight capture cannot change send authority or trigger redispatch.
                 pass
             return attempt

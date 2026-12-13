@@ -95,7 +95,7 @@ def _release_tracked_sqlite_connections() -> None:
             # missing event loop by design, enqueueing its close-and-stop work
             # with a ``None`` future. No loop has to survive until shutdown.
             conn.stop()
-        except Exception:
+        except Exception:  # noqa: BLE001 -- shutdown backstop logs failures rather than interrupting other cleanup
             # Warning, not debug: reaching here means the worker thread is still
             # alive and interpreter exit is about to block on it.
             logger.warning(
@@ -518,7 +518,7 @@ class DurableStateStore:
                 async with self._pg_pool.acquire() as conn:
                     await conn.fetchval("SELECT 1")
                 return {"ok": True, "backend": "postgres", "enabled": True}
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- health-probe boundary: failure is returned as ok:False with the error string, not raised
                 return {
                     "ok": False,
                     "backend": "postgres",
@@ -531,7 +531,7 @@ class DurableStateStore:
                 assert self._sqlite_conn is not None
                 await self._sqlite_conn.execute("SELECT 1")
                 return {"ok": True, "backend": "sqlite", "enabled": True}
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- health-probe boundary: failure is returned as ok:False with the error string, not raised
                 return {
                     "ok": False,
                     "backend": "sqlite",
@@ -549,7 +549,7 @@ class DurableStateStore:
                 timeout=self._redis_socket_timeout,
             )
             return {"ok": True, "backend": "redis", "enabled": True}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- health-probe boundary: failure is returned as ok:False with the error string, not raised
             return {
                 "ok": False,
                 "backend": "redis",
@@ -561,14 +561,14 @@ class DurableStateStore:
         if self._redis is not None:
             try:
                 await self._redis.aclose()
-            except Exception:
+            except Exception:  # noqa: BLE001 -- cleanup logs failures and continues closing other backends
                 logger.debug("Failed to close Redis client cleanly", exc_info=True)
             self._redis = None
 
         if self._pg_pool is not None:
             try:
                 await self._pg_pool.close()
-            except Exception:
+            except Exception:  # noqa: BLE001 -- cleanup logs failures and continues closing other backends
                 logger.debug("Failed to close Postgres pool cleanly", exc_info=True)
             self._pg_pool = None
 
@@ -595,7 +595,7 @@ class DurableStateStore:
             released = True
             try:
                 await conn.close()
-            except Exception:
+            except Exception:  # noqa: BLE001 -- failed close is logged and followed by a worker-stop attempt
                 logger.debug("Failed to close SQLite connection cleanly", exc_info=True)
                 # ``Connection.close`` stops the worker from a finally-block, so
                 # today it is released even on this path. Do not depend on that:
@@ -604,7 +604,7 @@ class DurableStateStore:
                 # idempotent enough to call after a close that already ran it.
                 try:
                     conn.stop()
-                except Exception:
+                except Exception:  # noqa: BLE001 -- retain the worker for the shutdown backstop after logging
                     logger.warning(
                         "SQLite worker thread could not be stopped after a "
                         "failed close; leaving it tracked so the shutdown hook "
