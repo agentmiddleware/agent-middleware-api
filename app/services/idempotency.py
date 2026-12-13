@@ -33,6 +33,8 @@ from app.services.action_permits import ActionExecutionIdentity
 
 logger = logging.getLogger(__name__)
 
+logger = logging.getLogger(__name__)
+
 GOVERNED_MCP_IDEMPOTENCY_ENDPOINT = "/mcp/invoke"
 ACTION_MCP_IDEMPOTENCY_ENDPOINT = "/mcp/action/v1"
 
@@ -414,7 +416,7 @@ async def _alert_on_first_repeat(
                     "window_seconds": settings.RETRY_LOOP_ALERT_WINDOW_SECONDS,
                 },
             )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- retry-loop alert is best-effort: a failure is debug-logged and never blocks idempotency processing
         logger.debug("retry_loop_alert_failed error=%s", type(exc).__name__)
 
 
@@ -511,9 +513,16 @@ class IdempotencyService:
                         prepared_error_code="reconciled_stale_prepared",
                         idle_seconds=reconcile_idle_seconds,
                     )
-                except Exception:
-                    # Reconciliation failed; fall through to normal wait path
-                    pass
+                except Exception:  # noqa: BLE001 -- reconciliation is a best-effort boundary: any failure is logged here and falls through to the normal wait path, never a redispatch
+                    # Reconciliation failed; fall through to normal wait path.
+                    # Log it: a silently failing reconciler would otherwise
+                    # be invisible while stale attempts pile up.
+                    logger.warning(
+                        "mcp_dispatch_reconciliation_failed attempt_id=%s; "
+                        "falling through to normal wait path",
+                        attempt_id,
+                        exc_info=True,
+                    )
                 else:
                     # Reconciliation succeeded; re-read the record
                     fresh = (
