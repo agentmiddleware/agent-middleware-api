@@ -403,7 +403,7 @@ class ReplanGuard:
     async def _close_quietly(client: redis.Redis) -> None:
         try:
             await asyncio.wait_for(client.aclose(), timeout=2.0)
-        except Exception:
+        except Exception:  # noqa: BLE001 -- client cleanup is best effort and logs failures
             logger.debug("replan_guard_redis_close_failed", exc_info=True)
 
     # -- public API ------------------------------------------------------

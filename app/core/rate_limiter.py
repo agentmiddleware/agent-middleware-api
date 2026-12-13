@@ -255,7 +255,7 @@ async def _close_quietly(client: redis.Redis) -> None:
     """Close a Redis client without letting a dead socket block or raise."""
     try:
         await asyncio.wait_for(client.aclose(), timeout=REDIS_SOCKET_TIMEOUT_SECONDS)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- client cleanup is best effort and logs failures
         logger.debug("Closing a Redis rate-limiter client failed.", exc_info=True)
 
 
@@ -498,7 +498,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             except Exception:
                 await self._reset_redis(client)
                 raise
-        except Exception:
+        except Exception:  # noqa: BLE001 -- release failures are logged after the response; reservations expire
             logger.warning(
                 "Could not release the rate-limit reservation on %s.",
                 bucket_key,
