@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -832,3 +833,29 @@ jobs:
 
       - name: Check doc references resolve
         run: python scripts/check_doc_references.py
+
+  # Correction-to-check Phase 3 (FR10): a PR body must carry a Verification
+  # section with real run output — review reads verification artifacts, not
+  # intentions. The job is gated to pull_request events, so push runs (no PR
+  # body exists) skip it entirely. The body travels through an env var into
+  # a temp file so no body content can break the shell command. Template:
+  # .github/pull_request_template.md; rules doc:
+  # docs/correction-to-check-rules.md.
+  pr_verification:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Check PR body carries verification evidence
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr_body.md"
+          python scripts/check_pr_verification.py "$RUNNER_TEMP/pr_body.md"
