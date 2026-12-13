@@ -85,7 +85,7 @@ def _notify_registration(
     for callback in _registration_callbacks:
         try:
             callback(service_id, func, input_schema, output_schema)
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 -- registration callbacks are advisory: one failing callback must not break tool registration or the other callbacks
             pass
 
 
@@ -136,7 +136,7 @@ def _extract_schema_from_func(func: Callable) -> tuple[dict | None, dict | None]
 
         return input_schema, output_schema
 
-    except Exception:
+    except Exception:  # noqa: BLE001 -- schema-introspection helper returns (None, None) on failure by contract
         return None, None
 
 
