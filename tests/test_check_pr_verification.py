@@ -93,6 +93,52 @@ def test_body_with_empty_verification_section_fails() -> None:
     assert check.check_body(EMPTY_BODY) == ["the Verification section is empty"]
 
 
+CHECKLIST_EVIDENCE_BODY = """\
+## Summary
+
+Fix the thing.
+
+## Verification
+
+- [x] pytest -q → 6 passed
+- [x] ruff check . — All checks passed!
+"""
+
+BARE_CHECKBOX_BODY = """\
+## Summary
+
+Fix the thing.
+
+## Verification
+
+- [x]
+"""
+
+TEMPLATE_LABEL_ONLY_BODY = """\
+## Summary
+
+Fix the thing.
+
+## Verification
+
+- [x] I ran the changed code (tests, linters, or a live run) — not just wrote it
+"""
+
+
+def test_checklist_items_with_evidence_pass() -> None:
+    assert check.check_body(CHECKLIST_EVIDENCE_BODY) == []
+
+
+def test_bare_checkbox_only_fails() -> None:
+    assert check.check_body(BARE_CHECKBOX_BODY) == ["the Verification section is empty"]
+
+
+def test_template_label_only_fails() -> None:
+    assert check.check_body(TEMPLATE_LABEL_ONLY_BODY) == [
+        "the Verification section is empty"
+    ]
+
+
 def test_main_reads_body_from_file(tmp_path: Path) -> None:
     body_file = tmp_path / "body.md"
     body_file.write_text(GOOD_BODY, encoding="utf-8")
