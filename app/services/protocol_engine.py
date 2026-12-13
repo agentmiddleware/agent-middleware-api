@@ -361,7 +361,7 @@ class ProtocolEngine:
                     warnings.append("Oracle registration failed: service not indexed")
                 else:
                     registration_id = crawl_result.api_id
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- oracle registration failure is appended to the generation warnings and generation continues
                 warnings.append(f"Oracle registration failed: {str(e)}")
 
         result = GenerationResult(
