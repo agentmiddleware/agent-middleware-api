@@ -21,9 +21,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from app.core import langfuse_tracing
 from app.core.auth import AuthContext
 from app.core.tracing import note, start_span
-from app.services import langfuse_tracing
 from app.services.agent_money import AgentMoney
 from app.services.idempotency import validate_client_idempotency_key
 
@@ -255,7 +255,7 @@ class McpGovernedAdapter(GovernedInvocationAdapter):
         # permit and idempotency key, and every outcome is known here,
         # whether the pipeline returns a receipted result or raises a
         # typed governance exception carrying its receipt. Tracing is
-        # fail-open and non-blocking (see app.services.langfuse_tracing);
+        # fail-open and non-blocking (see app.core.langfuse_tracing);
         # it is scheduled, never awaited, on both paths. The trace scope
         # mints the trace id before the pipeline runs and publishes it in
         # context, so the receipt persisted for this invoke stores the

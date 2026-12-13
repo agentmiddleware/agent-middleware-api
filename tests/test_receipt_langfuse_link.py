@@ -19,18 +19,18 @@ from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, inspect, text
 
+from app.core import langfuse_tracing
 from app.core.auth import get_auth_context
+from app.core.langfuse_tracing import (
+    current_invoke_trace_id,
+    invoke_trace_scope,
+)
 from app.db.database import REQUIRED_TRUST_COLUMNS
 from app.db.models import ReceiptModel
 from app.main import app
 from app.routers.mcp import ToolPermissionDenied
 from app.schemas.billing import ServiceCategory
-from app.services import langfuse_tracing
 from app.services.agent_money import get_agent_money
-from app.services.langfuse_tracing import (
-    current_invoke_trace_id,
-    invoke_trace_scope,
-)
 from app.services.receipts import get_receipt_service
 from app.services.service_registry import get_service_registry
 from app.trust.adapters import McpGovernedAdapter

@@ -20,19 +20,19 @@ import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.core import langfuse_tracing
 from app.core.auth import get_auth_context
-from app.main import app
-from app.schemas.billing import ServiceCategory
-from app.services import langfuse_tracing
-from app.services.agent_money import get_agent_money
-from app.services.langfuse_tracing import (
+from app.core.langfuse_tracing import (
     LangfuseConfig,
     build_invoke_payload,
     emit_invoke_trace,
     load_config,
     schedule_invoke_trace,
 )
+from app.main import app
 from app.routers.mcp import ToolPermissionDenied
+from app.schemas.billing import ServiceCategory
+from app.services.agent_money import get_agent_money
 from app.services.service_registry import get_service_registry
 from app.trust.adapters import McpGovernedAdapter
 from tests.test_trust_helpers import create_tool_permit, provision_agent_wallet

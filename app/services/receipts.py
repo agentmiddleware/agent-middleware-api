@@ -11,13 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.config import DuplicateGuardMode, get_settings
+from app.core.langfuse_tracing import current_invoke_trace_id
 from app.core.resilience import run_with_write_conflict_retry
 from app.core.time import utc_now
 from app.db.database import get_session_factory
 from app.db.models import IdempotencyRecordModel, PermitModel, ReceiptModel
 from app.schemas.trust import ActionPermitFields, ReceiptResponse
 from app.services.jev_guard_metadata import load_jev_guard_metadata
-from app.services.langfuse_tracing import current_invoke_trace_id
 from app.services.pricing import credit_amount_fits_storage
 from app.services.signing_keys import (
     canonical_json,
