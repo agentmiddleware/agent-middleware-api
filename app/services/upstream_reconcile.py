@@ -344,7 +344,7 @@ class DeliveryUncertainReconcileWorker:
         # No session is open here: the probe is network I/O only.
         try:
             lookup = await self._probe.lookup(call)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- per-call probe failure is counted in probe_errors and warning-logged; the reconciliation sweep continues
             counts["probe_errors"] += 1
             logger.warning(
                 "mcp_delivery_uncertain_probe_failed",
@@ -687,7 +687,7 @@ class DeliveryUncertainReconcileWorker:
             await self._permits.release_dispatch_budget_once(
                 attempt.attempt_id, is_system=True
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- refund step failure is warning-logged and leaves the decision pending for the next idempotent sweep after the lease expires
             # Leave the decision pending; the next sweep re-runs the same
             # idempotent steps once this lease expires.
             logger.warning(
@@ -847,7 +847,7 @@ class DeliveryUncertainReconcileWorker:
                     repaired=True,
                 )
                 repaired += 1
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- audit repair failure is warning-logged per row; the repair sweep continues
                 logger.warning(
                     "mcp_delivery_uncertain_audit_repair_failed",
                     extra={
