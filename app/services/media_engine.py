@@ -428,7 +428,7 @@ class MediaEngine:
                 f"Video {video_id} processed: {len(video.hooks)} hooks detected"
             )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 -- video-processing failure is recorded in the video status and logged
             await self.video_store.update_status(video_id, VideoStatus.FAILED)
             logger.error(f"Video processing failed for {video_id}: {e}")
 
