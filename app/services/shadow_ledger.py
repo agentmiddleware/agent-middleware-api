@@ -177,7 +177,7 @@ class ShadowLedger:
                 self._redis = client
                 logger.info("Shadow ledger connected to Redis")
                 return self._redis
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- shadow path must never break the primary flow: Redis failure is warned once and the primary ledger continues
                 if not self._warned:
                     logger.warning(
                         f"Redis unavailable for shadow ledger: {e}. "
@@ -560,7 +560,7 @@ class ShadowLedger:
                     }
                 )
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- per-charge commit failure is logged and collected into errors
                 logger.error(f"Failed to commit charge {charge.charge_id}: {e}")
                 errors.append(f"{charge.service_category}: {str(e)}")
 
