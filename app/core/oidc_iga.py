@@ -731,7 +731,7 @@ async def _shared_release(counter_key: _CounterKey, member: str) -> None:
         await client.eval(
             _IGA_SHARED_RELEASE_LUA, 2, uses_key, window_key, member or ""
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- shared-cap release failure is warning-logged with the exception type and message; the shared use stays consumed
         logger.warning(
             "iga_shared_release_failed: a shared use stays consumed (%s: %s)",
             type(exc).__name__,
