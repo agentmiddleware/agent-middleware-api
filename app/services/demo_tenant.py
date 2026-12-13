@@ -433,7 +433,7 @@ async def _incr_counter(key: str, ttl_seconds: int) -> int | None:
             finally:
                 try:
                     await client.aclose()
-                except Exception:  # noqa: BLE001 - best-effort close
+                except Exception:  # noqa: BLE001, S110 -- best-effort close of a pooled connection during demo-tenant cleanup; a failed close leaves nothing to act on
                     pass
         except Exception:  # noqa: BLE001 - Redis down: caller decides
             return None
