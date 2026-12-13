@@ -1074,7 +1074,7 @@ async def prepare_top_up(
     except WalletNotFoundError as e:
         await guard.complete({"detail": str(e)}, status.HTTP_404_NOT_FOUND)
         raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 -- top-up prepare failure of any kind is converted through the guard to a 400 with a typed topup_prepare_error detail
         prepare_detail = {"error": "topup_prepare_error", "message": str(e)}
         await guard.complete({"detail": prepare_detail}, status.HTTP_400_BAD_REQUEST)
         raise HTTPException(
