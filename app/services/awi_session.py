@@ -271,7 +271,7 @@ class AWISessionManager:
                     request.action,
                     request.parameters,
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- live browser action failure is warning-logged and returned as a failure response, never a mock success
                 # A failed live browser action must surface as a failure. The
                 # previous fallback re-ran the mock logic and reported
                 # ``status="success"``, so the governed route signed a success
