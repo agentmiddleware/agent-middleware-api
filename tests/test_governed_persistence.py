@@ -1300,7 +1300,7 @@ async def test_remote_prepare_cap_holds_under_concurrency(
     async def _run(index: int) -> None:
         try:
             results[index] = await _reserve(index)
-        except Exception as exc:  # surfaced below as a failure, not swallowed
+        except Exception as exc:  # surfaced below as a failure, not swallowed  # noqa: BLE001 -- the exception is captured into results and surfaced as a test failure below (see trailing comment)
             results[index] = (exc, None)
 
     # The barrier's own fail_after only starts once a caller reaches the
