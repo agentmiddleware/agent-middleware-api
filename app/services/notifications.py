@@ -321,7 +321,7 @@ This is an automated notification from Agent Middleware API.
             )
             resp.raise_for_status()
             logger.info(f"Slack alert sent: {title}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 -- Slack alert failure is error-logged with status and type only, because the webhook URL is a credential and appears in httpx exception text
             # The webhook URL is the credential, and httpx puts the request
             # URL in its exception text, so log only the status and type.
             logger.error(
@@ -376,7 +376,7 @@ This is an automated notification from Agent Middleware API.
             )
             resp.raise_for_status()
             logger.info(f"Alert email sent to {to}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 -- email send failure is error-logged with recipient, status and type and handled by the caller
             logger.error(
                 "Failed to send email to %s: status=%s error_type=%s",
                 to,
