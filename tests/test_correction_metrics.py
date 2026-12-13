@@ -4,7 +4,9 @@ The GitHub counts come from the connector CLI via subprocess. These tests
 mock that subprocess layer — no live GitHub calls — and pin the failure
 behavior (a timeout or OS error reports "not measured" with the reason
 instead of aborting the report) and the pagination behavior (pages are
-read until one predates the window, capped at MAX_PR_PAGES).
+read in full until an empty page — never stopping early on a page with
+no in-window merge, since the listing is not ordered by merge time —
+capped at MAX_PR_PAGES, which marks the counts as a floor).
 """
 
 from __future__ import annotations
@@ -85,7 +87,7 @@ def test_connector_oserror_reports_not_measured(
     }
 
 
-def test_pagination_reads_until_page_predates_window(
+def test_pagination_continues_past_page_with_no_in_window_merge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[int] = []
@@ -95,15 +97,39 @@ def test_pagination_reads_until_page_predates_window(
             1: [_pr(11, 1), _pr(12, 2, title="Revert the thing")],
             2: [_pr(13, 60), _pr(14, None)],
             3: [_pr(15, 1)],
+            4: [],
         },
         calls,
     )
     assert metrics.github_pr_metrics() == {
-        "merged": 2,
+        "merged": 3,
         "reverts": 1,
+        "window_days": 30,
+        "pages": 4,
+        "capped": False,
+        "exhausted": True,
+    }
+    assert calls == [1, 2, 3, 4]
+
+
+def test_pagination_stops_at_empty_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    _install_fake_run(
+        monkeypatch,
+        {
+            1: [_pr(11, 1)],
+            2: [],
+            3: [_pr(12, 1)],
+        },
+        calls,
+    )
+    assert metrics.github_pr_metrics() == {
+        "merged": 1,
+        "reverts": 0,
         "window_days": 30,
         "pages": 2,
         "capped": False,
+        "exhausted": True,
     }
     assert calls == [1, 2]
 
@@ -112,17 +138,18 @@ def test_pagination_stops_at_page_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
     _install_fake_run(
         monkeypatch,
-        {page: [_pr(100 + page, 1)] for page in range(1, 12)},
+        {page: [_pr(100 + page, 1)] for page in range(1, 22)},
         calls,
     )
     assert metrics.github_pr_metrics() == {
-        "merged": 10,
+        "merged": 20,
         "reverts": 0,
         "window_days": 30,
-        "pages": 10,
+        "pages": 20,
         "capped": True,
+        "exhausted": False,
     }
-    assert calls == list(range(1, 11))
+    assert calls == list(range(1, 21))
 
 
 def test_pagination_empty_first_page(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,5 +161,6 @@ def test_pagination_empty_first_page(monkeypatch: pytest.MonkeyPatch) -> None:
         "window_days": 30,
         "pages": 1,
         "capped": False,
+        "exhausted": True,
     }
     assert calls == [1]
