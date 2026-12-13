@@ -44,6 +44,8 @@ GITHUB_CLI = Path("/opt/hatch/bin/github")
 GITHUB_OWNER = "agentmiddleware"
 GITHUB_REPO = "agent-middleware-api"
 REVERT_WINDOW_DAYS = 30
+PR_PAGE_SIZE = 100
+MAX_PR_PAGES = 10
 
 BRIDGE_FILES = (
     "app/services/awi_playwright_bridge.py",
@@ -129,54 +131,99 @@ def count_literal_tool_names() -> int:
     return len(literal_check.find_violations(REPO_ROOT))
 
 
-def github_pr_metrics() -> dict[str, object] | None:
-    """Merged and revert PR counts for the trailing window, via connector."""
-    if not GITHUB_CLI.exists():
-        return None
+def _fetch_closed_pr_page(page: int) -> list[dict[str, object]] | str:
+    """One page of closed PRs via the connector; a str return is the reason
+    the measurement failed (timeout, OS error, bad payload) so the caller
+    can report "not measured" instead of aborting the whole report."""
     args = json.dumps(
         {
             "owner": GITHUB_OWNER,
             "repo": GITHUB_REPO,
             "state": "closed",
-            "perPage": 100,
+            "perPage": PR_PAGE_SIZE,
+            "page": page,
         }
     )
-    proc = subprocess.run(
-        [
-            str(GITHUB_CLI),
-            "call-read-tool",
-            "--name",
-            "list_pull_requests",
-            "--arguments-json",
-            args,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                str(GITHUB_CLI),
+                "call-read-tool",
+                "--name",
+                "list_pull_requests",
+                "--arguments-json",
+                args,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        return f"the GitHub connector call timed out after 120s (page {page})"
+    except OSError as exc:
+        return f"the GitHub connector call could not run: {exc}"
     if proc.returncode != 0:
-        return None
+        return f"the GitHub connector call exited {proc.returncode} (page {page})"
     try:
         payload = json.loads(proc.stdout)
         prs = json.loads(payload["result"]["content"][0]["text"])
     except (ValueError, KeyError, IndexError, TypeError):
-        return None
+        return "the GitHub connector returned unusable data"
     if not isinstance(prs, list):
-        return None
+        return "the GitHub connector returned unusable data"
+    return prs
+
+
+def github_pr_metrics() -> dict[str, object]:
+    """Merged and revert PR counts for the trailing window, via connector.
+
+    Pages through the closed-PR listing (PR_PAGE_SIZE per page) until a
+    page comes back empty or every PR on it was merged before the window
+    start, capped at MAX_PR_PAGES pages. On any failure the result is
+    {"error": reason} so the report says "not measured" with the reason.
+    """
+    if not GITHUB_CLI.exists():
+        return {"error": f"the GitHub connector CLI was not found at {GITHUB_CLI}"}
     cutoff = datetime.now(timezone.utc) - timedelta(days=REVERT_WINDOW_DAYS)
     merged = 0
     reverts = 0
-    for pr in prs:
-        merged_at = pr.get("merged_at")
-        if not merged_at:
-            continue
-        merged_dt = datetime.fromisoformat(merged_at.replace("Z", "+00:00"))
-        if merged_dt < cutoff:
-            continue
-        merged += 1
-        if str(pr.get("title", "")).startswith("Revert"):
-            reverts += 1
-    return {"merged": merged, "reverts": reverts, "window_days": REVERT_WINDOW_DAYS}
+    seen: set[int] = set()
+    pages = 0
+    capped = True
+    for page in range(1, MAX_PR_PAGES + 1):
+        result = _fetch_closed_pr_page(page)
+        if isinstance(result, str):
+            return {"error": result}
+        pages = page
+        if not result:
+            capped = False
+            break
+        page_predates_window = True
+        for pr in result:
+            merged_at = pr.get("merged_at")
+            if not isinstance(merged_at, str):
+                continue
+            merged_dt = datetime.fromisoformat(merged_at.replace("Z", "+00:00"))
+            if merged_dt >= cutoff:
+                page_predates_window = False
+                number = pr.get("number")
+                if isinstance(number, int) and number in seen:
+                    continue
+                if isinstance(number, int):
+                    seen.add(number)
+                merged += 1
+                if str(pr.get("title", "")).startswith("Revert"):
+                    reverts += 1
+        if page_predates_window:
+            capped = False
+            break
+    return {
+        "merged": merged,
+        "reverts": reverts,
+        "window_days": REVERT_WINDOW_DAYS,
+        "pages": pages,
+        "capped": capped,
+    }
 
 
 def _count_cell(value: int | None) -> str:
@@ -239,19 +286,30 @@ def build_report(*, with_github: bool) -> str:
     ]
     if with_github:
         pr_metrics = github_pr_metrics()
-        if pr_metrics is None:
+        if "error" in pr_metrics:
             lines.append(
-                "Merged / revert PR counts: not measured — the GitHub "
-                "connector call did not return usable data in this run."
+                f"Merged / revert PR counts: not measured — {pr_metrics['error']}."
             )
         else:
             merged = int(pr_metrics["merged"])  # type: ignore[arg-type]
             reverts = int(pr_metrics["reverts"])  # type: ignore[arg-type]
+            pages = int(pr_metrics["pages"])  # type: ignore[arg-type]
             rate = f"{reverts / merged:.1%}" if merged else "n/a (no merges)"
             lines += [
                 f"Window: trailing {REVERT_WINDOW_DAYS} days, via the GitHub",
-                "connector (`list_pull_requests`, state=closed, first 100).",
+                "connector (`list_pull_requests`, state=closed, paginated",
+                f"at {PR_PAGE_SIZE} per page — {pages} page(s) read; paging",
+                "stops at an empty page or a page whose merges all predate",
+                f"the window, capped at {MAX_PR_PAGES} pages).",
                 'A revert is a merged PR whose title starts with "Revert".',
+            ]
+            if pr_metrics["capped"]:
+                lines += [
+                    "",
+                    "Note: the page cap was hit, so the counts below are a",
+                    "floor — older in-window merges may be omitted.",
+                ]
+            lines += [
                 "",
                 "| Metric | Current |",
                 "| --- | ---: |",
