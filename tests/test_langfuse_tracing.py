@@ -20,19 +20,19 @@ import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.core import langfuse_tracing
 from app.core.auth import get_auth_context
-from app.core.langfuse_tracing import (
+from app.main import app
+from app.schemas.billing import ServiceCategory
+from app.services import langfuse_tracing
+from app.services.agent_money import get_agent_money
+from app.services.langfuse_tracing import (
     LangfuseConfig,
     build_invoke_payload,
     emit_invoke_trace,
     load_config,
     schedule_invoke_trace,
 )
-from app.main import app
 from app.routers.mcp import ToolPermissionDenied
-from app.schemas.billing import ServiceCategory
-from app.services.agent_money import get_agent_money
 from app.services.service_registry import get_service_registry
 from app.trust.adapters import McpGovernedAdapter
 from tests.test_trust_helpers import create_tool_permit, provision_agent_wallet
@@ -44,7 +44,10 @@ _STARTED = datetime(2027, 1, 11, 10, 0, 0, tzinfo=timezone.utc)
 _ENDED = datetime(2027, 1, 11, 10, 0, 1, 250000, tzinfo=timezone.utc)
 
 
-_TRACE_ID = "12345678-1234-5678-9abc-def012345678"
+# Trace ids are canonical 32-hex (the OTLP form) everywhere: the scope
+# mints them in this form, the receipt stores them unchanged, and the
+# payload emits them unchanged.
+_TRACE_ID = "12345678123456789abcdef012345678"
 _OTLP_TRACE_ID = "12345678123456789abcdef012345678"
 
 
