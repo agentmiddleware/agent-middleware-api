@@ -30,7 +30,10 @@ flat or fall; a rise means new code is copying the old pattern.
 ## Pull requests
 
 Window: trailing 30 days, via the GitHub
-connector (`list_pull_requests`, state=closed, first 100).
+connector (`list_pull_requests`, state=closed, paginated
+at 100 per page — 2 page(s) read; paging
+stops at an empty page or a page whose merges all predate
+the window, capped at 10 pages).
 A revert is a merged PR whose title starts with "Revert".
 
 | Metric | Current |
