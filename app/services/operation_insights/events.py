@@ -310,7 +310,7 @@ async def observe_event_safely(
         _delivery_metrics["generated"] += 1
     try:
         await record_event(event)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- best-effort insight delivery: a failure is counted in _delivery_metrics['failures'] and never propagates to the governed path
         _delivery_metrics["failures"] += 1
     else:
         _delivery_metrics["delivered"] += 1
@@ -332,7 +332,7 @@ async def enrich_ingress_bounded(context: RequestEventContext) -> None:
         task = asyncio.create_task(enrich_ingress_safely(context))
         _pending_events.add(task)
         task.add_done_callback(_finish_pending_event)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- bounded insight delivery: a failure is counted in _delivery_metrics['failures'] and the caller is not held or failed
         _delivery_metrics["failures"] += 1
         return
     await _wait_briefly(task)
@@ -374,7 +374,7 @@ async def enrich_ingress_safely(context: RequestEventContext) -> None:
                     row.duplicate_conflict_at = utc_now()
             session.add(row)
             await session.commit()
-    except Exception:
+    except Exception:  # noqa: BLE001 -- best-effort insight delivery: a failure is counted in _delivery_metrics['failures'] and swallowed by design
         _delivery_metrics["failures"] += 1
 
 
@@ -393,7 +393,7 @@ async def observe_attempt(
             tool=tool,
             logical_operation_id=logical_operation_id,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 -- attempt-event build/delivery failure is counted in _delivery_metrics['failures'] and returns without affecting the attempt
         _delivery_metrics["failures"] += 1
         return
     if event is not None:
@@ -418,7 +418,7 @@ def schedule_attempt(
         if event is None:
             return
         _queue_event(event)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- best-effort insight delivery: a failure is counted in _delivery_metrics['failures'] and never propagates
         _delivery_metrics["failures"] += 1
 
 
@@ -432,7 +432,7 @@ def _queue_event(event: InsightEvent) -> asyncio.Task[None] | None:
         _pending_events.add(task)
         task.add_done_callback(_finish_pending_event)
         return task
-    except Exception:
+    except Exception:  # noqa: BLE001 -- event queueing failure is counted in _delivery_metrics['failures'] and returns None; delivery is best-effort
         _delivery_metrics["failures"] += 1
         return None
 
@@ -509,5 +509,5 @@ def safe_server_release() -> str | None:
         if get_build_provenance() == "mismatch":
             return None
         return _safe_token(get_build_commit_sha())
-    except Exception:
+    except Exception:  # noqa: BLE001 -- attribution helper: a provenance lookup failure withholds the release string (returns None) rather than attributing wrongly
         return None
