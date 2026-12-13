@@ -653,7 +653,7 @@ def _receipt_documents(receipts: Any) -> list[tuple[str, Any]]:
             if callable(as_dict):
                 try:
                     bundle = as_dict()
-                except Exception:  # noqa: BLE001 - recorded below, never swallowed
+                except Exception:  # noqa: BLE001, S110 - recorded below, never swallowed
                     pass
         receipt_id = ""
         if isinstance(bundle, Mapping):
