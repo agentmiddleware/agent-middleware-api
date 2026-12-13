@@ -10,4 +10,32 @@ target-version = "py311"
 # cannot tell one failure mode from another, `assert` in `except` blocks
 # hides the real verdict, and `assert False` / useless except blocks pass
 # without checking anything. CI runs `ruff check .`, so this is enforced.
-select = ["F", "B011", "B015", "PT011", "PT015", "PT017"]
+#
+# Correction-to-check rules, graduated to REQUIRED 2026-12-12 on Christopher's
+# approval ("Graduate all three, with the Rule 1 shape in the packet"),
+# rebased onto main 098114aa with the selects unioned:
+#   BLE001/S110/S112 — Rule 1: no blind `except Exception`, no silent
+#     `except: pass` / `except: continue`. Narrow to the exception you
+#     expect, or log/re-raise with context — never swallow. A genuinely
+#     deliberate broad catch carries an inline `# noqa: BLE001 -- <reason>`
+#     naming why; a comment alone is not an exemption, the noqa is.
+#   PGH003 — Rule 3: `# type: ignore` must carry an error code, e.g.
+#     `# type: ignore[attr-defined]`. An uncoded ignore suppresses the
+#     checker without saying what was suppressed; better, fix the typing
+#     so the ignore can be deleted.
+# See docs/correction-to-check-rules.md.
+select = ["F", "B011", "B015", "PT011", "PT015", "PT017", "BLE001", "S110", "S112", "PGH003"]
+
+[lint.per-file-ignores]
+# Rule 1 bridge exemptions (graduation packet, 2026-12-12): these four files
+# are integration bridges — boundary code facing an external system (a live
+# browser, a sandbox, IoT devices, a RAG engine) whose failure modes cannot
+# be enumerated as specific exceptions. A broad catch there IS the design:
+# each one converts an arbitrary upstream failure into a typed fallback,
+# a logged warning, or a surfaced error at the boundary, and must never
+# propagate an arbitrary exception into the governed path. The exemption is
+# declared per file here, NOT by weakening the rule anywhere else.
+"app/services/awi_playwright_bridge.py" = ["BLE001", "S110", "S112"]
+"app/services/behavioral_sandbox.py" = ["BLE001", "S110", "S112"]
+"app/services/iot_bridge.py" = ["BLE001", "S110", "S112"]
+"app/services/awi_rag_engine.py" = ["BLE001", "S110", "S112"]
