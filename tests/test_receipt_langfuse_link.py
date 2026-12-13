@@ -113,8 +113,8 @@ def test_scope_publishes_trace_id_only_while_open(monkeypatch):
     assert current_invoke_trace_id() is None
     with invoke_trace_scope() as trace_id:
         assert trace_id is not None
-        # The yielded id is a canonical UUID; the OTLP form strips dashes.
-        assert str(uuid.UUID(trace_id)) == trace_id
+        # The yielded id uses the canonical 32-hex OTLP form.
+        assert uuid.UUID(trace_id).hex == trace_id
         assert current_invoke_trace_id() == trace_id
     assert current_invoke_trace_id() is None
 
@@ -218,6 +218,11 @@ async def test_traced_invokes_store_the_trace_id_on_their_receipts(
         assert len(recorded) == 1
         trace_id = recorded[0]["trace_id"]
         assert trace_id is not None
+        assert len(trace_id) == 32
+        assert all(char in "0123456789abcdef" for char in trace_id)
+        payload = langfuse_tracing.build_invoke_payload(**recorded[0])
+        spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        assert all(span["traceId"] == trace_id for span in spans)
         stored = await receipts.get_receipt(result.receipt["receipt_id"])
         assert stored is not None
         assert stored.langfuse_trace_id == trace_id
@@ -242,6 +247,11 @@ async def test_traced_invokes_store_the_trace_id_on_their_receipts(
         assert len(recorded) == 1
         denial_trace_id = recorded[0]["trace_id"]
         assert denial_trace_id is not None
+        assert len(denial_trace_id) == 32
+        assert all(char in "0123456789abcdef" for char in denial_trace_id)
+        payload = langfuse_tracing.build_invoke_payload(**recorded[0])
+        spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        assert all(span["traceId"] == denial_trace_id for span in spans)
         assert denial_trace_id != trace_id
         denial_receipt_id = recorded[0]["receipt_id"]
         assert denial_receipt_id is not None

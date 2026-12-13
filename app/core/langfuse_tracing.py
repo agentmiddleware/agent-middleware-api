@@ -81,7 +81,9 @@ def invoke_trace_scope() -> Iterator[str | None]:
     token = None
     try:
         if load_config() is not None:
-            trace_id = str(uuid.uuid4())
+            # Use the OTLP form so the receipt's reverse link is identical
+            # to the trace id Langfuse indexes.
+            trace_id = uuid.uuid4().hex
             token = _current_invoke_trace_id.set(trace_id)
     except Exception:  # noqa: BLE001 -- tracing boundary: establishing the trace scope is best-effort; the governed invoke must proceed untraced rather than fail
         trace_id = None
@@ -173,7 +175,7 @@ def build_invoke_payload(
     if error_type is not None:
         metadata["error_type"] = error_type
 
-    otlp_trace_id = trace_id.replace("-", "")
+    otlp_trace_id = trace_id
     root_span_id = uuid.uuid4().hex[:16]
     start_nano = _unix_nano(started_at)
     end_nano = _unix_nano(ended_at)
@@ -247,7 +249,7 @@ async def emit_invoke_trace(
     omitted, a fresh id is generated for this emit only.
     """
     payload = build_invoke_payload(
-        trace_id=trace_id or str(uuid.uuid4()),
+        trace_id=trace_id or uuid.uuid4().hex,
         tool_name=tool_name,
         permit_id=permit_id,
         receipt_id=receipt_id,
