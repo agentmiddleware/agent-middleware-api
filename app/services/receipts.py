@@ -534,7 +534,7 @@ class ReceiptService:
                     # unique idempotency link before deciding this really failed.
                     try:
                         await owned_session.rollback()
-                    except Exception:
+                    except Exception:  # noqa: BLE001, S110 -- rollback is best-effort on a possibly broken connection; recovery proceeds on a fresh session and the original error is re-raised
                         # Recovery uses a fresh session because this connection may
                         # be exactly what lost the commit acknowledgement.
                         pass
