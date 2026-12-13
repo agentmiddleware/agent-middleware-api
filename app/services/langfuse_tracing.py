@@ -130,8 +130,7 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 def _unix_nano(value: datetime) -> str:
     delta = value.astimezone(timezone.utc) - _EPOCH
     return str(
-        (delta.days * 86400 + delta.seconds) * 1_000_000_000
-        + delta.microseconds * 1000
+        (delta.days * 86400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1000
     )
 
 
@@ -212,9 +211,7 @@ def build_invoke_payload(
     return {
         "resourceSpans": [
             {
-                "resource": {
-                    "attributes": [_attribute("service.name", "amw-gateway")]
-                },
+                "resource": {"attributes": [_attribute("service.name", "amw-gateway")]},
                 "scopeSpans": [
                     {
                         "scope": {"name": "amw.langfuse_tracing"},
