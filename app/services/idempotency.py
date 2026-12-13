@@ -33,8 +33,6 @@ from app.services.action_permits import ActionExecutionIdentity
 
 logger = logging.getLogger(__name__)
 
-logger = logging.getLogger(__name__)
-
 GOVERNED_MCP_IDEMPOTENCY_ENDPOINT = "/mcp/invoke"
 ACTION_MCP_IDEMPOTENCY_ENDPOINT = "/mcp/action/v1"
 
