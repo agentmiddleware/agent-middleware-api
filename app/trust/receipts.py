@@ -136,7 +136,7 @@ class BatchingReceiptEmitter:
                         future.set_exception(ReceiptError("receipt_emitter_cancelled"))
                     self._queue.task_done()
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 -- a poisoned batch item rejects only its own future; the rest of the batch still flushes (see comment in body)
                     # A poisoned item rejects only its own future; the rest of
                     # the batch still flushes.
                     if not future.done():
