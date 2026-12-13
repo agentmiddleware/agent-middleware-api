@@ -133,7 +133,7 @@ class McpDispatchReconciliationService:
                     dispatched_uncertain += 1
                 elif outcome == "terminal_recovered":
                     terminal_recovered += 1
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- per-attempt recovery: failure is recorded in failed[] and logged; other attempts continue
                 failed.append(attempt_id)
                 logger.warning(
                     "mcp_dispatch_reconciliation_failed attempt_id=%s state=%s error=%s",
@@ -153,7 +153,7 @@ class McpDispatchReconciliationService:
             try:
                 await self._finalize_terminal(context)
                 idempotency_recovered += 1
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- per-attempt recovery: failure is recorded in failed[] and logged; other attempts continue
                 failed.append(attempt_id)
                 logger.warning(
                     "mcp_dispatch_idempotency_recovery_failed "
@@ -174,7 +174,7 @@ class McpDispatchReconciliationService:
             try:
                 await self._finalize_terminal(context)
                 terminal_recovered += 1
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- per-attempt recovery: failure is recorded in failed[] and logged; other attempts continue
                 failed.append(attempt_id)
                 logger.warning(
                     "mcp_dispatch_terminal_recovery_failed attempt_id=%s state=%s error=%s",
@@ -224,7 +224,7 @@ class McpDispatchReconciliationService:
                     attempt.attempt_id, is_system=True
                 ):
                     budget_released += 1
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- per-attempt recovery: failure is recorded in failed[] and logged; other attempts continue
                 failed.append(attempt.attempt_id)
                 logger.warning(
                     "mcp_dispatch_budget_release_recovery_failed "
