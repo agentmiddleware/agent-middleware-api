@@ -45,7 +45,7 @@ GITHUB_OWNER = "agentmiddleware"
 GITHUB_REPO = "agent-middleware-api"
 REVERT_WINDOW_DAYS = 30
 PR_PAGE_SIZE = 100
-MAX_PR_PAGES = 10
+MAX_PR_PAGES = 20
 
 BRIDGE_FILES = (
     "app/services/awi_playwright_bridge.py",
@@ -177,10 +177,15 @@ def _fetch_closed_pr_page(page: int) -> list[dict[str, object]] | str:
 def github_pr_metrics() -> dict[str, object]:
     """Merged and revert PR counts for the trailing window, via connector.
 
-    Pages through the closed-PR listing (PR_PAGE_SIZE per page) until a
-    page comes back empty or every PR on it was merged before the window
-    start, capped at MAX_PR_PAGES pages. On any failure the result is
-    {"error": reason} so the report says "not measured" with the reason.
+    Pages through ALL of the closed-PR listing (PR_PAGE_SIZE per page)
+    until a page comes back empty, capped at MAX_PR_PAGES pages, and
+    filters by merged_at within the window client-side. There is no
+    content-based early stop: the listing is not ordered by merge time,
+    so a page with no in-window merge says nothing about later pages.
+    When an empty page is reached the scan is exhausted and the counts
+    are exact; only hitting the page cap makes them a floor. On any
+    failure the result is {"error": reason} so the report says
+    "not measured" with the reason.
     """
     if not GITHUB_CLI.exists():
         return {"error": f"the GitHub connector CLI was not found at {GITHUB_CLI}"}
@@ -189,23 +194,22 @@ def github_pr_metrics() -> dict[str, object]:
     reverts = 0
     seen: set[int] = set()
     pages = 0
-    capped = True
+    capped = False
+    exhausted = False
     for page in range(1, MAX_PR_PAGES + 1):
         result = _fetch_closed_pr_page(page)
         if isinstance(result, str):
             return {"error": result}
         pages = page
         if not result:
-            capped = False
+            exhausted = True
             break
-        page_predates_window = True
         for pr in result:
             merged_at = pr.get("merged_at")
             if not isinstance(merged_at, str):
                 continue
             merged_dt = datetime.fromisoformat(merged_at.replace("Z", "+00:00"))
             if merged_dt >= cutoff:
-                page_predates_window = False
                 number = pr.get("number")
                 if isinstance(number, int) and number in seen:
                     continue
@@ -214,15 +218,15 @@ def github_pr_metrics() -> dict[str, object]:
                 merged += 1
                 if str(pr.get("title", "")).startswith("Revert"):
                     reverts += 1
-        if page_predates_window:
-            capped = False
-            break
+    else:
+        capped = True
     return {
         "merged": merged,
         "reverts": reverts,
         "window_days": REVERT_WINDOW_DAYS,
         "pages": pages,
         "capped": capped,
+        "exhausted": exhausted,
     }
 
 
@@ -295,12 +299,23 @@ def build_report(*, with_github: bool) -> str:
             reverts = int(pr_metrics["reverts"])  # type: ignore[arg-type]
             pages = int(pr_metrics["pages"])  # type: ignore[arg-type]
             rate = f"{reverts / merged:.1%}" if merged else "n/a (no merges)"
+            if pr_metrics["capped"]:
+                method = (
+                    f"at {PR_PAGE_SIZE} per page — {pages} page(s) read; the",
+                    f"{MAX_PR_PAGES}-page cap was hit before an empty page,",
+                    "so pagination did not exhaust the listing).",
+                )
+            else:
+                method = (
+                    f"at {PR_PAGE_SIZE} per page — {pages} page(s) read,",
+                    "exhausted: paging ran until an empty page, so the",
+                    "counts below are exact, not a floor).",
+                )
             lines += [
                 f"Window: trailing {REVERT_WINDOW_DAYS} days, via the GitHub",
-                "connector (`list_pull_requests`, state=closed, paginated",
-                f"at {PR_PAGE_SIZE} per page — {pages} page(s) read; paging",
-                "stops at an empty page or a page whose merges all predate",
-                f"the window, capped at {MAX_PR_PAGES} pages).",
+                "connector (`list_pull_requests`, state=closed, full",
+                "pagination",
+                *method,
                 'A revert is a merged PR whose title starts with "Revert".',
             ]
             if pr_metrics["capped"]:
