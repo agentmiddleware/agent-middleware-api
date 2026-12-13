@@ -79,8 +79,7 @@ def test_load_config_requires_all_three_env_vars():
     assert load_config({}) is None
     assert load_config({"LANGFUSE_PUBLIC_KEY": "pk"}) is None
     assert (
-        load_config({"LANGFUSE_PUBLIC_KEY": "pk", "LANGFUSE_SECRET_KEY": "sk"})
-        is None
+        load_config({"LANGFUSE_PUBLIC_KEY": "pk", "LANGFUSE_SECRET_KEY": "sk"}) is None
     )
     assert (
         load_config(
@@ -130,9 +129,10 @@ def test_payload_shape_and_metadata():
     assert root_attributes["langfuse.trace.metadata.receipt_id"] == "rcpt-1"
     assert root_attributes["langfuse.trace.metadata.outcome"] == "succeeded"
     assert root_attributes["langfuse.trace.metadata.latency_ms"] == "1250"
-    assert root_attributes[
-        "langfuse.trace.metadata.idempotency_key_hash"
-    ] == hashlib.sha256(b"client-key-1").hexdigest()
+    assert (
+        root_attributes["langfuse.trace.metadata.idempotency_key_hash"]
+        == hashlib.sha256(b"client-key-1").hexdigest()
+    )
 
     assert child_span["name"] == "governed_dispatch"
     assert child_span["traceId"] == _OTLP_TRACE_ID
@@ -141,9 +141,7 @@ def test_payload_shape_and_metadata():
     assert len(child_span["spanId"]) == 16
     child_attributes = _attributes(child_span)
     assert child_attributes["langfuse.observation.type"] == "SPAN"
-    assert (
-        child_attributes["langfuse.observation.metadata.outcome"] == "succeeded"
-    )
+    assert child_attributes["langfuse.observation.metadata.outcome"] == "succeeded"
 
     # The raw idempotency key and the credentials never appear in the payload.
     serialized = json.dumps(payload)
@@ -206,9 +204,7 @@ async def test_emit_posts_well_formed_otlp(monkeypatch):
         "finance.abc123",
         "governed_dispatch",
     ]
-    assert (
-        _attributes(spans[0])["langfuse.trace.metadata.receipt_id"] == "rcpt-1"
-    )
+    assert _attributes(spans[0])["langfuse.trace.metadata.receipt_id"] == "rcpt-1"
 
 
 async def test_emit_swallows_transport_failure():
@@ -311,10 +307,14 @@ async def client():
 
 
 @pytest.mark.anyio
-async def test_adapter_hook_traces_success_and_denial(client, clean_database, monkeypatch):
+async def test_adapter_hook_traces_success_and_denial(
+    client, clean_database, monkeypatch
+):
     recorded: list = []
     monkeypatch.setattr(
-        langfuse_tracing, "schedule_invoke_trace", lambda **kwargs: recorded.append(kwargs)
+        langfuse_tracing,
+        "schedule_invoke_trace",
+        lambda **kwargs: recorded.append(kwargs),
     )
 
     provisioned = await provision_agent_wallet(client)
