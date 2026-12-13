@@ -342,6 +342,9 @@ class ReceiptResponse(ActionPermitFields):
     audit_event_id: str | None
     # Human approval that authorized this invoke, when the permit required one.
     approval_id: str | None = None
+    # Langfuse trace id of this invoke, when tracing was configured for it.
+    # Linkage metadata only; not part of the signed receipt payload.
+    langfuse_trace_id: str | None = None
     # Permit schema v2: snapshot of constraints evaluated at invoke time
     constraints_evaluated: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
