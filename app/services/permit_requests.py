@@ -419,7 +419,7 @@ class PermitRequestService:
                 await service.send_email(
                     to=recipient, subject=subject, body=text, html=html
                 )
-            except Exception as exc:  # pragma: no cover - notification is advisory
+            except Exception as exc:  # pragma: no cover - notification is advisory  # noqa: BLE001 -- notification is advisory: failure is logged as a warning (see pragma note)
                 logger.warning("permit_request_email_failed to=%s: %s", recipient, exc)
 
     # --- decision + mint --------------------------------------------------
