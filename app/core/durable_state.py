@@ -518,7 +518,7 @@ class DurableStateStore:
                 async with self._pg_pool.acquire() as conn:
                     await conn.fetchval("SELECT 1")
                 return {"ok": True, "backend": "postgres", "enabled": True}
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- health-probe boundary: failure is returned as ok:False with the error string, not raised
                 return {
                     "ok": False,
                     "backend": "postgres",
@@ -531,7 +531,7 @@ class DurableStateStore:
                 assert self._sqlite_conn is not None
                 await self._sqlite_conn.execute("SELECT 1")
                 return {"ok": True, "backend": "sqlite", "enabled": True}
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 -- health-probe boundary: failure is returned as ok:False with the error string, not raised
                 return {
                     "ok": False,
                     "backend": "sqlite",
@@ -549,7 +549,7 @@ class DurableStateStore:
                 timeout=self._redis_socket_timeout,
             )
             return {"ok": True, "backend": "redis", "enabled": True}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- health-probe boundary: failure is returned as ok:False with the error string, not raised
             return {
                 "ok": False,
                 "backend": "redis",
