@@ -118,7 +118,7 @@ class DryRunSimulation:
                 )
                 if response.status_code == 200:
                     return response.json()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- dry-run session teardown is best-effort and the failure is logged
                 logger.warning(f"Failed to end dry-run session: {e}")
 
         return {
@@ -663,7 +663,7 @@ class AgentMiddlewareClient:
                 json=payload,
             )
             response.raise_for_status()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 -- telemetry push is explicitly non-blocking and the failure is logged at debug
             logger.debug(f"Telemetry push failed (non-blocking): {e}")
 
     async def create_sponsor_wallet(
