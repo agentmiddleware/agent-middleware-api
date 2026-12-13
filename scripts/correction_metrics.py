@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""
+Correction-to-check Phase 3 (FR11): metrics report against the baseline.
+
+Reads the correction log (docs/correction-log.md), measures the current
+violation counts for the three graduated rules, and — with --github —
+adds merged/revert PR counts from the GitHub connector. Output is a
+Markdown report (stdout, or a file with --output) in the shape of
+docs/correction-metrics.md.
+
+Baselines are the Phase 1 / Phase 2 measurements recorded in
+docs/correction-to-check-rules.md:
+
+  - Corrections logged at Phase 1 (2026-12-12, tree 291c521): 4
+  - Rule 1 report-only count at Phase 2 (same tree, app/): 97 findings
+    (81 BLE001, 15 S110, 1 S112)
+  - Rule 1 bridge-file count on main at graduation: 45 findings, all
+    covered by the per-file ignores in ruff.toml
+  - Rule 2 at baseline: 0 findings; Rule 3 at baseline: 0 findings
+
+A measurement that cannot be taken (ruff missing or erroring, connector
+unreachable) is reported as "not measured" with the reason — never as a
+zero. A config Ruff cannot parse is an error, not a clean result.
+
+Usage:
+  python scripts/correction_metrics.py [--github] [--output PATH]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LOG_PATH = REPO_ROOT / "docs" / "correction-log.md"
+RUFF_CONFIG = REPO_ROOT / "tools" / "correction_checks" / "ruff-report-only.toml"
+GITHUB_CLI = Path("/opt/hatch/bin/github")
+GITHUB_OWNER = "agentmiddleware"
+GITHUB_REPO = "agent-middleware-api"
+REVERT_WINDOW_DAYS = 30
+
+BRIDGE_FILES = (
+    "app/services/awi_playwright_bridge.py",
+    "app/services/behavioral_sandbox.py",
+    "app/services/iot_bridge.py",
+    "app/services/awi_rag_engine.py",
+)
+
+BASELINE = {
+    "corrections_logged": 4,
+    "rule1_total": 97,
+    "rule1_bridge_on_main": 45,
+    "rule2": 0,
+    "rule3": 0,
+}
+
+RULE1_CODES = ("BLE001", "S110", "S112")
+
+
+def parse_correction_log(path: Path) -> tuple[int, int]:
+    """Return (rows logged, rows converted to a deterministic check)."""
+    logged = 0
+    converted = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("|") or "---" in line or "Date" in line:
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) < 5:
+            continue
+        logged += 1
+        check_cell = cells[4].lower()
+        if check_cell.startswith(("rule ", "invariant")):
+            converted += 1
+    return logged, converted
+
+
+def _ruff_cmd() -> list[str] | None:
+    exe = shutil.which("ruff")
+    if exe:
+        return [exe]
+    venv_ruff = REPO_ROOT / ".venv" / "bin" / "ruff"
+    if venv_ruff.exists():
+        return [str(venv_ruff)]
+    return None
+
+
+def run_ruff_counts(targets: list[str]) -> dict[str, int] | None:
+    """Run report-only Ruff over targets; None means measurement failed."""
+    cmd = _ruff_cmd()
+    if cmd is None:
+        return None
+    proc = subprocess.run(
+        [
+            *cmd,
+            "check",
+            "--config",
+            str(RUFF_CONFIG),
+            "--exit-zero",
+            "--statistics",
+            *targets,
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    # --exit-zero makes findings exit 0; anything else (or an error on
+    # stderr, e.g. an unparseable config) is a failed measurement, and a
+    # failed measurement must never be reported as zero findings.
+    if proc.returncode != 0 or "error" in proc.stderr.lower():
+        return None
+    counts: dict[str, int] = {}
+    for line in proc.stdout.splitlines():
+        match = re.match(r"\s*(\d+)\s+([A-Z]+\d+)\s+", line)
+        if match:
+            counts[match.group(2)] = int(match.group(1))
+    return counts
+
+
+def count_literal_tool_names() -> int:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import check_literal_tool_names as literal_check
+
+    return len(literal_check.find_violations(REPO_ROOT))
+
+
+def github_pr_metrics() -> dict[str, object] | None:
+    """Merged and revert PR counts for the trailing window, via connector."""
+    if not GITHUB_CLI.exists():
+        return None
+    args = json.dumps(
+        {
+            "owner": GITHUB_OWNER,
+            "repo": GITHUB_REPO,
+            "state": "closed",
+            "perPage": 100,
+        }
+    )
+    proc = subprocess.run(
+        [
+            str(GITHUB_CLI),
+            "call-read-tool",
+            "--name",
+            "list_pull_requests",
+            "--arguments-json",
+            args,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        payload = json.loads(proc.stdout)
+        prs = json.loads(payload["result"]["content"][0]["text"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+    if not isinstance(prs, list):
+        return None
+    cutoff = datetime.now(timezone.utc) - timedelta(days=REVERT_WINDOW_DAYS)
+    merged = 0
+    reverts = 0
+    for pr in prs:
+        merged_at = pr.get("merged_at")
+        if not merged_at:
+            continue
+        merged_dt = datetime.fromisoformat(merged_at.replace("Z", "+00:00"))
+        if merged_dt < cutoff:
+            continue
+        merged += 1
+        if str(pr.get("title", "")).startswith("Revert"):
+            reverts += 1
+    return {"merged": merged, "reverts": reverts, "window_days": REVERT_WINDOW_DAYS}
+
+
+def _count_cell(value: int | None) -> str:
+    return str(value) if value is not None else "not measured"
+
+
+def build_report(*, with_github: bool) -> str:
+    today = datetime.now(timezone.utc).date().isoformat()
+    logged, converted = parse_correction_log(LOG_PATH)
+    app_counts = run_ruff_counts(["app/"])
+    bridge_counts = run_ruff_counts(list(BRIDGE_FILES))
+    rule2_now = count_literal_tool_names()
+
+    rule1_now = None
+    rule3_now = None
+    if app_counts is not None:
+        rule1_now = sum(app_counts.get(code, 0) for code in RULE1_CODES)
+        rule3_now = app_counts.get("PGH003", 0)
+    bridge_now = None
+    if bridge_counts is not None:
+        bridge_now = sum(bridge_counts.get(code, 0) for code in RULE1_CODES)
+
+    lines = [
+        "# Correction-to-check metrics",
+        "",
+        f"Generated {today} by `python scripts/correction_metrics.py"
+        + (" --github" if with_github else "")
+        + "`. Baselines are the Phase 1 / Phase 2 measurements recorded in",
+        "`docs/correction-to-check-rules.md` (tree `291c521`, 2026-12-12) and",
+        "the graduation re-run on main. A count that could not be taken is",
+        'reported as "not measured", never as zero.',
+        "",
+        "## Corrections",
+        "",
+        "| Metric | Baseline | Current |",
+        "| --- | ---: | ---: |",
+        f"| Corrections logged | {BASELINE['corrections_logged']} | {logged} |",
+        f"| Corrections converted to a check | 2 | {converted} |",
+        "",
+        "## Rule violations (report-only counts, `app/` unless noted)",
+        "",
+        "| Rule | Baseline | Current |",
+        "| --- | ---: | ---: |",
+        f"| Rule 1 — BLE001+S110+S112 | {BASELINE['rule1_total']} | "
+        f"{_count_cell(rule1_now)} |",
+        f"| Rule 1 — bridge files only (exempt by per-file ignore) | "
+        f"{BASELINE['rule1_bridge_on_main']} | {_count_cell(bridge_now)} |",
+        f"| Rule 2 — literal tool names | {BASELINE['rule2']} | {rule2_now} |",
+        f"| Rule 3 — PGH003 (uncoded type: ignore) | {BASELINE['rule3']} | "
+        f"{_count_cell(rule3_now)} |",
+        "",
+        "The blocking configs are the law: on a clean tree the graduated",
+        "rules report zero *unexempted* findings (every remaining instance",
+        "carries a per-finding noqa reason or a bridge per-file ignore). The",
+        "report-only counts above are the trend signal — they should stay",
+        "flat or fall; a rise means new code is copying the old pattern.",
+        "",
+        "## Pull requests",
+        "",
+    ]
+    if with_github:
+        pr_metrics = github_pr_metrics()
+        if pr_metrics is None:
+            lines.append(
+                "Merged / revert PR counts: not measured — the GitHub "
+                "connector call did not return usable data in this run."
+            )
+        else:
+            merged = int(pr_metrics["merged"])  # type: ignore[arg-type]
+            reverts = int(pr_metrics["reverts"])  # type: ignore[arg-type]
+            rate = f"{reverts / merged:.1%}" if merged else "n/a (no merges)"
+            lines += [
+                f"Window: trailing {REVERT_WINDOW_DAYS} days, via the GitHub",
+                "connector (`list_pull_requests`, state=closed, first 100).",
+                'A revert is a merged PR whose title starts with "Revert".',
+                "",
+                "| Metric | Current |",
+                "| --- | ---: |",
+                f"| PRs merged in window | {merged} |",
+                f"| Revert PRs merged in window | {reverts} |",
+                f"| Revert rate | {rate} |",
+            ]
+    else:
+        lines.append(
+            "Merged / revert PR counts: not measured in this run — re-run "
+            "with `--github` to include them."
+        )
+    lines += [
+        "",
+        "## Not yet measured",
+        "",
+        "- Review findings per PR (review comments pointing at a pattern a",
+        "  check could catch): no reliable automated count yet — review",
+        "  threads mix bots, humans, and fixed findings. Needs a sampling",
+        "  method before it can be reported honestly.",
+        "- Verification-artifact share of PRs: measurable from the first PR",
+        "  that runs the `pr_verification` CI job (Phase 3, FR10); no PR",
+        "  has run it yet at this report's date.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--github",
+        action="store_true",
+        help="Include merged/revert PR counts via the GitHub connector.",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Write the report to this path instead of stdout.",
+    )
+    args = parser.parse_args(argv)
+    report = build_report(with_github=args.github)
+    if args.output is not None:
+        args.output.write_text(report, encoding="utf-8")
+        print(f"wrote {args.output}")
+    else:
+        print(report)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
