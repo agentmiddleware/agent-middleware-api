@@ -81,8 +81,7 @@ def test_051_upgrade_preserves_receipts_and_downgrade_drops_column(
     command.upgrade(config, "051_receipt_langfuse_trace_id")
     engine = create_engine(sync_url)
     columns = {
-        column["name"]: column
-        for column in inspect(engine).get_columns("receipts")
+        column["name"]: column for column in inspect(engine).get_columns("receipts")
     }
     assert "langfuse_trace_id" in columns
     assert columns["langfuse_trace_id"]["nullable"] is True
@@ -98,9 +97,7 @@ def test_051_upgrade_preserves_receipts_and_downgrade_drops_column(
 
     command.downgrade(config, "050_demo_key_first_used")
     engine = create_engine(sync_url)
-    columns = {
-        column["name"] for column in inspect(engine).get_columns("receipts")
-    }
+    columns = {column["name"] for column in inspect(engine).get_columns("receipts")}
     assert "langfuse_trace_id" not in columns
     engine.dispose()
 
@@ -260,9 +257,7 @@ async def test_traced_invokes_store_the_trace_id_on_their_receipts(
 
 
 @pytest.mark.anyio
-async def test_untraced_invoke_stores_no_trace_id(
-    client, clean_database, monkeypatch
-):
+async def test_untraced_invoke_stores_no_trace_id(client, clean_database, monkeypatch):
     monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
     monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
     monkeypatch.delenv("LANGFUSE_HOST", raising=False)
@@ -301,9 +296,7 @@ async def test_untraced_invoke_stores_no_trace_id(
         assert result.receipt is not None
         assert len(recorded) == 1
         assert recorded[0]["trace_id"] is None
-        stored = await get_receipt_service().get_receipt(
-            result.receipt["receipt_id"]
-        )
+        stored = await get_receipt_service().get_receipt(result.receipt["receipt_id"])
         assert stored is not None
         assert stored.langfuse_trace_id is None
     finally:
