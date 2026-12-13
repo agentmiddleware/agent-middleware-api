@@ -104,7 +104,7 @@ def _cleanup_temporary_authority(
             )
             if response.status_code >= 400:
                 failures.append(f"permit revoke returned HTTP {response.status_code}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- revoke-attempt failure is appended to failures and reported, not swallowed
             failures.append(f"permit revoke request raised {type(exc).__name__}")
     if agent_wallet_id:
         try:
@@ -121,7 +121,7 @@ def _cleanup_temporary_authority(
                 failures.append(
                     f"API-key emergency revoke returned HTTP {response.status_code}"
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- revoke-attempt failure is appended to failures and reported, not swallowed
             failures.append(
                 f"API-key emergency revoke request raised {type(exc).__name__}"
             )
