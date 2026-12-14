@@ -57,9 +57,18 @@ This check closes that gap for the handlers Rule 1 has already seen. It:
      no sound local rule should try to prove, and the reason must say
      where the trace lives. This mirrors Rule 1's per-finding reason
      discipline — the marker without the explanation is not acceptance.
+     The requirement is mechanical: after the marker, the noqa
+     keyword, the rule code, and punctuation are stripped from the
+     comment, at least three words of explanation must remain.
   4. Flags every remaining in-scope handler: its body only assigns
      variables, passes, or continues — the failure leaves no trace
      anywhere.
+  5. Reports every file it could not read or parse as a scan error,
+     by name. A scan with errors is incomplete — its counts are a
+     floor, never a measurement — so ``--strict`` exits non-zero when
+     any scan error exists, even with zero findings: a scan that
+     could not measure cannot pass. correction_metrics likewise
+     renders the Rule 4 count as "not measured" in that state.
 
 Graduated 2026-12-14 with Christopher's approval, after the triaged
 census (98 in-scope handlers: 11 genuine sites given warning logs, 9
@@ -170,8 +179,29 @@ def _noqa_exempts_ble001(lines: list[str], handler: ast.ExceptHandler) -> bool:
     return False
 
 
+def _marker_reason_words(comment: str) -> list[str]:
+    """Words left in a noqa comment once the acceptance scaffolding goes.
+
+    Strips the marker itself, the noqa keyword, the BLE001 code,
+    and dashes/colons/punctuation, so what remains is the explanation
+    the marker is required to accompany.
+    """
+    text = comment.replace(_ACCEPTED_MARKER, " ")
+    text = re.sub(r"\bnoqa\b", " ", text, flags=re.IGNORECASE)
+    text = text.replace("BLE001", " ")
+    text = re.sub(r"[#\-:,;]", " ", text)
+    return text.split()
+
+
 def _has_acceptance_marker(lines: list[str], handler: ast.ExceptHandler) -> bool:
-    """True when the except header's noqa comment carries the marker."""
+    """True when the except header's noqa comment carries the marker
+    AND at least three words of explanatory reason beside it.
+
+    The marker alone is not acceptance: a comment containing only
+    ``[rule4-accepted]`` (plus codes and punctuation) leaves the site
+    flagged, because the acceptance is the stated reason — where the
+    trace lives instead — not the token.
+    """
     first = handler.lineno
     last = handler.type.end_lineno if handler.type is not None else handler.lineno
     for lineno in range(first, (last or first) + 1):
@@ -179,7 +209,10 @@ def _has_acceptance_marker(lines: list[str], handler: ast.ExceptHandler) -> bool
             continue
         line = lines[lineno - 1]
         comment_at = line.find("#")
-        if comment_at >= 0 and _ACCEPTED_MARKER in line[comment_at:]:
+        if comment_at < 0:
+            continue
+        comment = line[comment_at:]
+        if _ACCEPTED_MARKER in comment and len(_marker_reason_words(comment)) >= 3:
             return True
     return False
 
@@ -235,10 +268,16 @@ def _is_sink_call(node: ast.Call, exc_name: str | None) -> bool:
 
 
 def _is_metrics_increment(node: ast.AugAssign) -> bool:
-    """True for ``<name containing 'metrics'>[...] += ...`` counter bumps."""
+    """True for ``<name containing 'metrics'>[...] += ...`` counter bumps.
+
+    Only ``+=`` counts: it is the increment shape. Any other augmented
+    assignment (``*=``, ``-=``) on a metrics mapping is not the counted
+    failure signal the triage accepted and stays flagged.
+    """
     target = node.target
     return (
-        isinstance(target, ast.Subscript)
+        isinstance(node.op, ast.Add)
+        and isinstance(target, ast.Subscript)
         and isinstance(target.value, ast.Name)
         and "metrics" in target.value.id.lower()
     )
@@ -279,20 +318,43 @@ def _body_is_observable(
     return any(visit(stmt) for stmt in body)
 
 
+def _body_contains_logger_call(body: list[ast.stmt]) -> bool:
+    """True when the body calls a logging method, pruning nested defs.
+
+    The helper-discovery standard: an attribute call whose method is a
+    logging method (debug / info / warning / error / exception /
+    critical / log) on any receiver. A body that merely returns a
+    value, raises, or calls some other function does not log, however
+    it is named.
+    """
+
+    def visit(node: ast.AST) -> bool:
+        if isinstance(node, _PRUNE):
+            return False
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute) and func.attr in _LOG_METHODS:
+                return True
+        return any(visit(child) for child in ast.iter_child_nodes(node))
+
+    return any(visit(stmt) for stmt in body)
+
+
 def _module_log_helpers(tree: ast.Module) -> frozenset[str]:
     """Names of module-level functions that log when called.
 
     Both conditions are required: the name contains ``log`` (the
     codebase's naming convention for logging helpers, e.g.
     ``_log_tracing_failure_once``) and the function's own body contains
-    a recognized logger call — so a ``log_*`` function that does not
-    actually log cannot make a handler "observable". One level only:
-    a helper that merely calls another helper does not count.
+    an actual logging-method call (see _body_contains_logger_call) —
+    so a ``log_*`` function that only returns a value, or only calls
+    another function, cannot make a handler "observable". One level
+    only: a helper that merely calls another helper does not count.
     """
     helpers = set()
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if "log" in node.name.lower() and _body_is_observable(node.body):
+            if "log" in node.name.lower() and _body_contains_logger_call(node.body):
                 helpers.add(node.name)
     return frozenset(helpers)
 
@@ -308,19 +370,33 @@ def _describe_body(body: list[ast.stmt]) -> str:
     return "body only assigns/continues silently (statements: " + ", ".join(kinds) + ")"
 
 
-def find_violations(
+def scan_violations(
     root: Path,
-) -> tuple[list[tuple[Path, int, str]], list[tuple[Path, int, str]]]:
-    """Return (findings, bridge_findings) as (path, line, descriptor)."""
+) -> tuple[
+    list[tuple[Path, int, str]],
+    list[tuple[Path, int, str]],
+    list[tuple[Path, str]],
+]:
+    """Return (findings, bridge_findings, scan_errors).
+
+    Findings are (path, line, descriptor). A file that cannot be read
+    or parsed lands in scan_errors as (path, reason) instead of being
+    silently skipped: its handlers were not measured, so every count
+    from the scan is a floor, and a caller that needs a complete
+    measurement (CI ``--strict``, the Rule 4 metric) must treat a
+    non-empty scan_errors as failure — never as a clean zero.
+    """
     app_root = root / "app"
     bridges = bridge_files(root)
     findings: list[tuple[Path, int, str]] = []
     bridge_findings: list[tuple[Path, int, str]] = []
+    scan_errors: list[tuple[Path, str]] = []
     for path in sorted(app_root.rglob("*.py")):
         try:
             source = path.read_text(encoding="utf-8")
             tree = ast.parse(source)
-        except (SyntaxError, UnicodeDecodeError, OSError):
+        except (SyntaxError, UnicodeDecodeError, OSError) as exc:
+            scan_errors.append((path, f"{type(exc).__name__}: {exc}"))
             continue
         lines = source.splitlines()
         rel = path.relative_to(root).as_posix()
@@ -341,6 +417,19 @@ def find_violations(
                 bridge_findings.append(entry)
             else:
                 findings.append(entry)
+    return findings, bridge_findings, scan_errors
+
+
+def find_violations(
+    root: Path,
+) -> tuple[list[tuple[Path, int, str]], list[tuple[Path, int, str]]]:
+    """Return (findings, bridge_findings) as (path, line, descriptor).
+
+    Compatibility wrapper over scan_violations for callers that only
+    count findings. Callers that must know whether the scan covered
+    every file use scan_violations and its scan_errors instead.
+    """
+    findings, bridge_findings, _scan_errors = scan_violations(root)
     return findings, bridge_findings
 
 
@@ -370,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     mode = "strict" if args.strict else "report-only"
-    findings, bridge_findings = find_violations(args.root)
+    findings, bridge_findings, scan_errors = scan_violations(args.root)
     for entry in findings:
         _print_finding(args.root, entry)
     if bridge_findings:
@@ -380,7 +469,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         for entry in bridge_findings:
             _print_finding(args.root, entry)
-    if args.strict and findings:
+    for path, reason in scan_errors:
+        rel = path.relative_to(args.root) if path.is_relative_to(args.root) else path
+        print(
+            f"{rel}: SCAN-ERROR: file could not be scanned — {reason}; "
+            "its handlers were not measured"
+        )
+    incomplete = bool(scan_errors)
+    if args.strict and (findings or incomplete):
         suffix = " — BLOCKING"
     elif args.strict:
         suffix = " — clean"
@@ -388,9 +484,10 @@ def main(argv: list[str] | None = None) -> int:
         suffix = " — report-only, not blocking"
     print(
         f"noqa-log-or-raise check ({mode}): {len(findings)} finding(s), "
-        f"{len(bridge_findings)} in bridge-exempt files" + suffix
+        f"{len(bridge_findings)} in bridge-exempt files, "
+        f"{len(scan_errors)} scan error(s)" + suffix
     )
-    return 1 if args.strict and findings else 0
+    return 1 if args.strict and (findings or incomplete) else 0
 
 
 if __name__ == "__main__":

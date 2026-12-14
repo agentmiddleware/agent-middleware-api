@@ -543,13 +543,16 @@ class ReceiptService:
                     # unique idempotency link before deciding this really failed.
                     try:
                         await owned_session.rollback()
-                    except Exception:  # noqa: BLE001, S110 -- rollback is best-effort on a possibly broken connection; recovery proceeds on a fresh session and the original error is re-raised
+                    except Exception as rollback_exc:  # noqa: BLE001, S110 -- rollback is best-effort on a possibly broken connection; recovery proceeds on a fresh session and the original error is re-raised
                         # Recovery uses a fresh session because this connection may
                         # be exactly what lost the commit acknowledgement.
+                        # Type name only, never exc_info: the traceback would
+                        # chain to the commit error, whose SQLAlchemy text
+                        # embeds the receipt row's bound parameters.
                         logger.warning(
-                            "receipt write rollback failed; recovery proceeds on a "
-                            "fresh session",
-                            exc_info=True,
+                            "receipt write rollback failed (%s); recovery proceeds "
+                            "on a fresh session",
+                            type(rollback_exc).__name__,
                         )
                     if idempotency_record_id is not None:
                         async with factory() as recovery_session:

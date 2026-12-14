@@ -26,8 +26,9 @@ docs/correction-to-check-rules.md:
     uses.
 
 A measurement that cannot be taken (ruff missing or erroring, connector
-unreachable) is reported as "not measured" with the reason — never as a
-zero. A config Ruff cannot parse is an error, not a clean result.
+unreachable, a source file the Rule 4 checker cannot parse) is reported
+as "not measured" with the reason — never as a zero. A config Ruff
+cannot parse is an error, not a clean result.
 
 Usage:
   python scripts/correction_metrics.py [--github] [--output PATH]
@@ -139,12 +140,27 @@ def count_literal_tool_names() -> int:
     return len(literal_check.find_violations(REPO_ROOT))
 
 
-def count_noqa_log_or_raise() -> int:
+def count_noqa_log_or_raise() -> tuple[int | None, str | None]:
+    """(Rule 4 count, scan-failure reason).
+
+    The count is None — reported as "not measured", never as zero —
+    when the checker could not scan every file under ``app/``: a
+    partial scan's zero would be a false measurement, because the
+    unparseable file's handlers were never examined (PR #886 review).
+    """
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
     import check_noqa_log_or_raise as noqa_check
 
-    findings, _bridge_findings = noqa_check.find_violations(REPO_ROOT)
-    return len(findings)
+    findings, _bridge_findings, scan_errors = noqa_check.scan_violations(REPO_ROOT)
+    if scan_errors:
+        names = ", ".join(
+            sorted(path.relative_to(REPO_ROOT).as_posix() for path, _ in scan_errors)
+        )
+        return None, (
+            f"{len(scan_errors)} file(s) could not be scanned ({names}), "
+            "so the Rule 4 scan is incomplete"
+        )
+    return len(findings), None
 
 
 def _fetch_closed_pr_page(page: int) -> list[dict[str, object]] | str:
@@ -256,7 +272,13 @@ def build_report(*, with_github: bool) -> str:
     app_counts = run_ruff_counts(["app/"])
     bridge_counts = run_ruff_counts(list(BRIDGE_FILES))
     rule2_now = count_literal_tool_names()
-    rule4_now = count_noqa_log_or_raise()
+    rule4_now, rule4_scan_error = count_noqa_log_or_raise()
+    rule4_note: list[str] = []
+    if rule4_scan_error is not None:
+        rule4_note = [
+            f"Rule 4 count: not measured — {rule4_scan_error}.",
+            "",
+        ]
 
     rule1_now = None
     rule3_now = None
@@ -296,8 +318,9 @@ def build_report(*, with_github: bool) -> str:
         f"| Rule 3 — PGH003 (uncoded type: ignore) | {BASELINE['rule3']} | "
         f"{_count_cell(rule3_now)} |",
         f"| Rule 4 — noqa'd broad catch must log or re-raise | "
-        f"{BASELINE['rule4']} | {rule4_now} |",
+        f"{BASELINE['rule4']} | {_count_cell(rule4_now)} |",
         "",
+        *rule4_note,
         "Rule 4 graduated 2026-12-14 with Christopher's approval: CI runs",
         "`scripts/check_noqa_log_or_raise.py --strict` beside the Rule 2",
         "step, so a silent noqa'd catch blocks the merge. Its baseline is",
