@@ -1,0 +1,39 @@
+# Evidence Roadmap — Phase 0 / Tier-2 Slice Status
+
+Companion to [evidence-roadmap-2026-12-14.md](evidence-roadmap-2026-12-14.md).
+This page records what the first implementation slice actually ships, and —
+per the roadmap's claim ladder (§5) — what it does **not** entitle AMW to
+claim.
+
+## What this slice ships
+
+| Roadmap item | Status in this slice |
+|---|---|
+| Phase 0.1 — Permit decision log | **Module only** (`app/evidence/decision_log.py`): structured record type (permit, tool, request-key hash, decision, namespaced `reason_code`, `charge_state`, `retry`, `replayed`, spend before/after, permit expiry, payload hash, trace ID), JSONL + in-memory writers, roll-up by decision / reason code / charge state. `outcome.delivery_uncertain` is distinguishable from retryable denials by its fields alone (`charge_retained` + `retry=never`, enforced at construction). **Not wired into the invoke hot path.** |
+| Phase 2.1 — Tier labeling | The trust ladder is documented in the roadmap; code implements Tier 2 only, as a prototype. Tier 0 remains the live receipt. |
+| Phase 2.2 — Receiver co-signed receipt prototype | **Prototype** (`app/evidence/cosigned_receipts.py`): receiver outcome statement (tool, request-key hash, provider, provider object ID, amount, effect status, timestamp), signed by a receiver key that must differ from the gateway key; gateway counter-signature over the pair; `receiver_statement_presence` is a first-class field with an explicit `absent` state. Offline verifier reports each axis separately (gateway signature, receiver signature, counter-signature, agreement on key hash / amount / provider object ID) and carries the claim-boundary note verbatim. |
+| Phase 0.2 — Receipt → trace integrity (PR #874 gap) | **Not in this slice.** Still Christopher's fix-or-waive decision. |
+| Phase 0.3 — Provider-truth reconciliation | **Not in this slice.** Tier 1 remains unbuilt; Tier 2's compromised-receiver case depends on it (see roadmap §2.2). |
+| Phase 1A — Permits battery | **Not run.** The decision log is its instrumentation prerequisite, nothing more. |
+
+## Claim ladder — what this slice unlocks
+
+**Nothing.** Per roadmap §5, this slice unlocks no new public claim:
+
+- Permits remain "specified and enforced; request keys and budgets are
+  measured." No measured permit claim exists until the Phase 1A battery runs
+  and is graded from server/provider state.
+- Receipts remain Tier 0 in production. The Tier-2 wording ("co-signed by
+  the receiving service, verifiable offline; a fabricated gateway-only
+  receipt fails verification") is unlocked only when the prototype is wired
+  to a real receiver with genuinely separate key custody — this prototype
+  signs with in-process keys and proves the *mechanism*, including its
+  adversarial cases, not a deployment.
+- Never, at any tier: exactly-once, and "a receipt proves the effect was
+  safe or correct." The verifier's report states this boundary on every
+  result.
+
+## Non-goals of this slice
+
+No gateway hot-path wiring, no database migration, no deploy, no key or
+permit minting, no staging spend. Each remains a separate, gated step.

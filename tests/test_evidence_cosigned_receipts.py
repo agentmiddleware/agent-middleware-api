@@ -1,0 +1,169 @@
+"""Adversarial tests for the Tier-2 receiver co-signed receipt prototype.
+
+Cases map to evidence roadmap §2.2:
+(a) a gateway that fabricates an effect fails verification;
+(b) a genuine receiver statement attached to a different request key fails;
+(c) an absent receiver statement is surfaced as ``absent``, never a pass;
+(d) a legitimate gateway+receiver pair passes every axis — per axis, with
+    no collapsed overall verdict anywhere in the report.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.evidence.cosigned_receipts import (
+    AxisStatus,
+    EffectStatus,
+    GatewayDecisionStatement,
+    ReceiverOutcomeStatement,
+    build_cosigned_receipt,
+    generate_signing_key,
+    public_key_b64,
+    verify_cosigned_receipt,
+)
+
+GATEWAY_KEY = generate_signing_key()
+RECEIVER_KEY = generate_signing_key()
+TS = "2026-12-14T00:00:00+00:00"
+
+
+def _gateway(**overrides) -> GatewayDecisionStatement:
+    base = dict(
+        tool="stripe.charge",
+        request_key_hash="sha256:key-1",
+        provider="stripe",
+        provider_object_id="ch_123",
+        amount="1.00",
+        decision="allow",
+        gateway_receipt_hash="sha256:receipt-1",
+        timestamp=TS,
+    )
+    base.update(overrides)
+    return GatewayDecisionStatement(**base)
+
+
+def _receiver(**overrides) -> ReceiverOutcomeStatement:
+    base = dict(
+        tool="stripe.charge",
+        request_key_hash="sha256:key-1",
+        provider="stripe",
+        provider_object_id="ch_123",
+        amount="1.00",
+        effect_status=EffectStatus.COMMITTED,
+        timestamp=TS,
+    )
+    base.update(overrides)
+    return ReceiverOutcomeStatement(**base)
+
+
+def _pair(gateway=None, receiver=None):
+    return build_cosigned_receipt(
+        gateway_statement=gateway or _gateway(),
+        gateway_private_key=GATEWAY_KEY,
+        gateway_key_id="gw-key-1",
+        receiver_statement=receiver if receiver is not None else _receiver(),
+        receiver_private_key=RECEIVER_KEY,
+        receiver_key_id="rcv-key-1",
+    )
+
+
+def _verify(receipt):
+    return verify_cosigned_receipt(
+        receipt,
+        gateway_public_key_b64=public_key_b64(GATEWAY_KEY),
+        receiver_public_key_b64=public_key_b64(RECEIVER_KEY),
+    )
+
+
+def test_legitimate_pair_passes_every_axis():
+    report = _verify(_pair())
+    assert report.gateway_signature.status is AxisStatus.PASS
+    assert report.receiver_signature.status is AxisStatus.PASS
+    assert report.gateway_counter_signature.status is AxisStatus.PASS
+    assert report.agreement_request_key_hash.status is AxisStatus.PASS
+    assert report.agreement_amount.status is AxisStatus.PASS
+    assert report.agreement_provider_object_id.status is AxisStatus.PASS
+    assert report.receiver_statement_presence == "present"
+    # The report carries the claim boundary and no collapsed verdict.
+    assert "does not establish that the action was safe" in report.note
+    assert not hasattr(report, "valid")
+    assert not hasattr(report, "passed")
+    assert not hasattr(report, "ok")
+
+
+def test_gateway_fabricated_effect_fails_on_receiver_disagreement():
+    # (a) The gateway claims a charge the receiver never made: the genuine
+    # receiver statement says not_committed, with no provider object.
+    receipt = _pair(
+        receiver=_receiver(
+            provider_object_id=None,
+            amount=None,
+            effect_status=EffectStatus.NOT_COMMITTED,
+        )
+    )
+    report = _verify(receipt)
+    # Both signatures are genuine — fabrication is caught by disagreement,
+    # which is exactly the axis Tier 0 cannot provide.
+    assert report.gateway_signature.status is AxisStatus.PASS
+    assert report.receiver_signature.status is AxisStatus.PASS
+    assert report.agreement_provider_object_id.status is AxisStatus.FAIL
+    assert report.agreement_amount.status is AxisStatus.FAIL
+
+
+def test_gateway_fabricated_effect_without_receiver_statement_is_absent():
+    # (a, suppression variant) The gateway claims an effect and attaches no
+    # receiver statement at all.
+    receipt = build_cosigned_receipt(
+        gateway_statement=_gateway(),
+        gateway_private_key=GATEWAY_KEY,
+        gateway_key_id="gw-key-1",
+    )
+    report = _verify(receipt)
+    assert report.receiver_statement_presence == "absent"
+    assert report.receiver_signature.status is AxisStatus.ABSENT
+    assert report.agreement_amount.status is AxisStatus.NOT_CHECKED
+
+
+def test_receiver_statement_for_a_different_request_key_fails():
+    # (b) A genuine, correctly signed receiver statement — for another key.
+    receipt = _pair(receiver=_receiver(request_key_hash="sha256:key-2"))
+    report = _verify(receipt)
+    assert report.receiver_signature.status is AxisStatus.PASS
+    assert report.agreement_request_key_hash.status is AxisStatus.FAIL
+
+
+def test_absent_receiver_statement_is_first_class_not_a_pass():
+    # (c) Presence is data on the receipt itself, and the verifier surfaces
+    # it instead of silently treating the receipt as Tier 0.
+    receipt = build_cosigned_receipt(
+        gateway_statement=_gateway(),
+        gateway_private_key=GATEWAY_KEY,
+        gateway_key_id="gw-key-1",
+    )
+    assert receipt.receiver_statement_presence == "absent"
+    assert receipt.to_dict()["receiver_statement_presence"] == "absent"
+    report = _verify(receipt)
+    assert report.receiver_signature.status is AxisStatus.ABSENT
+    assert report.gateway_signature.status is AxisStatus.PASS
+
+
+def test_tampered_gateway_statement_fails_gateway_axis():
+    receipt = _pair()
+    receipt.gateway_statement = _gateway(amount="999.00")
+    report = _verify(receipt)
+    assert report.gateway_signature.status is AxisStatus.FAIL
+    assert report.gateway_counter_signature.status is AxisStatus.FAIL
+    assert report.agreement_amount.status is AxisStatus.FAIL
+
+
+def test_same_key_for_gateway_and_receiver_is_rejected():
+    with pytest.raises(ValueError, match="different keys"):
+        build_cosigned_receipt(
+            gateway_statement=_gateway(),
+            gateway_private_key=GATEWAY_KEY,
+            gateway_key_id="gw-key-1",
+            receiver_statement=_receiver(),
+            receiver_private_key=GATEWAY_KEY,
+            receiver_key_id="gw-key-1",
+        )
