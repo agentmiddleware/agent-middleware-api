@@ -15,6 +15,7 @@ added later by implementing the same interface.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -286,6 +287,28 @@ class McpGovernedAdapter(GovernedInvocationAdapter):
                     receipt = raw.get("receipt") if isinstance(raw, dict) else None
                     if isinstance(receipt, dict):
                         note(span, outcome_state=receipt.get("outcome"))
+            except asyncio.CancelledError:
+                # CancelledError inherits from BaseException, not Exception,
+                # so the error clause below never sees a mid-flight cancel:
+                # without this clause the invoke unwinds with no trace
+                # scheduled, while a receipt the pipeline already persisted
+                # keeps the scope-minted trace id — a dangling receipt link.
+                # The receipt id is unknowable here (the receipt, if any,
+                # never returned), so the trace carries the linkage the
+                # adapter does know and the cancellation re-raises unchanged.
+                langfuse_tracing.schedule_invoke_trace(
+                    tool_name=request.tool_name,
+                    permit_id=request.permit_id,
+                    receipt_id=None,
+                    outcome="cancelled",
+                    latency_ms=int((time.perf_counter() - started_perf) * 1000),
+                    idempotency_key=request.idempotency_key,
+                    started_at=started_at,
+                    ended_at=datetime.now(timezone.utc),
+                    error_type="CancelledError",
+                    trace_id=trace_id,
+                )
+                raise
             except Exception as exc:  # noqa: BLE001 -- observation boundary: the trace records the outcome and the exception is always re-raised unchanged; tracing must not alter invoke error semantics
                 exc_receipt = _receipt_fields(getattr(exc, "receipt", None))
                 langfuse_tracing.schedule_invoke_trace(
