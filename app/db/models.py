@@ -993,6 +993,12 @@ class ReceiptModel(SQLModel, table=True):
     # receipt signatures stay valid. Plain string (no FK) — the column is
     # ALTER-added and SQLite cannot add FK constraints via ALTER (see 020).
     approval_id: Optional[str] = Field(default=None, max_length=64, index=True)
+    # Langfuse trace id of the invoke that produced this receipt, when
+    # tracing was configured for it. Linkage metadata only: deliberately NOT
+    # part of the signed receipt payload (the signing/verification payload
+    # builders never read it), so receipts keep verifying byte-for-byte
+    # whether or not the column is set. ALTER-added by migration 051.
+    langfuse_trace_id: Optional[str] = Field(default=None, max_length=64)
     # Permit schema v2: snapshot of constraints that were evaluated at invoke time
     constraints_evaluated_json: Optional[str] = Field(default=None)
     created_at: datetime = Field(

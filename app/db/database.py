@@ -85,6 +85,7 @@ REQUIRED_TRUST_COLUMNS = {
             "action_schema_version",
             "action_public_tool_id",
             "action_upstream_binding_hash",
+            "langfuse_trace_id",
         }
     ),
 }
