@@ -5,7 +5,11 @@
    file or compare.js missing. */
 
 .compare-page {
-  --compare-bg: #fcfcfa;
+  /* Follow the shell surface, not a fixed light color: high-contrast
+     mode remaps --home-bg to the dark ink while remapping text and
+     strokes to light colors, so a hardcoded light background here
+     would leave the retry figure unreadable. */
+  --compare-bg: var(--home-bg, #fcfcfa);
 }
 
 .compare-hero {
