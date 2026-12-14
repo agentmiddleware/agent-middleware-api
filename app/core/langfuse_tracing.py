@@ -86,6 +86,10 @@ def invoke_trace_scope() -> Iterator[str | None]:
             trace_id = uuid.uuid4().hex
             token = _current_invoke_trace_id.set(trace_id)
     except Exception:  # noqa: BLE001 -- tracing boundary: establishing the trace scope is best-effort; the governed invoke must proceed untraced rather than fail
+        logger.warning(
+            "langfuse trace scope setup failed; invoke will proceed untraced",
+            exc_info=True,
+        )
         trace_id = None
         token = None
     try:
