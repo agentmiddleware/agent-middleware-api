@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from decimal import Decimal
@@ -25,6 +26,8 @@ from app.services.signing_keys import (
     sha256_hex,
 )
 
+
+logger = logging.getLogger(__name__)
 
 _REASON_CODE_PATTERN = re.compile(r"[a-z][a-z0-9_.:-]{0,127}\Z")
 
@@ -540,10 +543,17 @@ class ReceiptService:
                     # unique idempotency link before deciding this really failed.
                     try:
                         await owned_session.rollback()
-                    except Exception:  # noqa: BLE001, S110 -- rollback is best-effort on a possibly broken connection; recovery proceeds on a fresh session and the original error is re-raised
+                    except Exception as rollback_exc:  # noqa: BLE001, S110 -- rollback is best-effort on a possibly broken connection; recovery proceeds on a fresh session and the original error is re-raised
                         # Recovery uses a fresh session because this connection may
                         # be exactly what lost the commit acknowledgement.
-                        pass
+                        # Type name only, never exc_info: the traceback would
+                        # chain to the commit error, whose SQLAlchemy text
+                        # embeds the receipt row's bound parameters.
+                        logger.warning(
+                            "receipt write rollback failed (%s); recovery proceeds "
+                            "on a fresh session",
+                            type(rollback_exc).__name__,
+                        )
                     if idempotency_record_id is not None:
                         async with factory() as recovery_session:
                             existing = await existing_response(recovery_session)
