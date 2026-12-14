@@ -129,6 +129,29 @@ def test_scope_is_inert_when_unconfigured(monkeypatch):
         assert current_invoke_trace_id() is None
 
 
+def test_scope_logs_a_warning_when_setup_fails(monkeypatch, caplog):
+    # The scope still degrades to None (best-effort boundary), but the
+    # failure is logged — a broad catch at this boundary must not be
+    # silent (correction log, 2026-12-14).
+    def failing_load_config(env=None):
+        raise RuntimeError("config boom")
+
+    monkeypatch.setattr(langfuse_tracing, "load_config", failing_load_config)
+    with caplog.at_level(logging.WARNING, logger="app.core.langfuse_tracing"):
+        with invoke_trace_scope() as trace_id:
+            assert trace_id is None
+    assert current_invoke_trace_id() is None
+    warnings = [
+        record for record in caplog.records if record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].getMessage() == (
+        "langfuse trace scope setup failed; invoke will proceed untraced"
+    )
+    assert warnings[0].exc_info is not None
+    assert warnings[0].exc_info[0] is RuntimeError
+
+
 # --- stored link through the governed pipeline -------------------------------
 
 
