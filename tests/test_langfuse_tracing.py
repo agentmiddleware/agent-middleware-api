@@ -14,6 +14,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import uuid
 from datetime import datetime, timezone
 
 import httpx
@@ -33,6 +34,7 @@ from app.main import app
 from app.routers.mcp import ToolPermissionDenied
 from app.schemas.billing import ServiceCategory
 from app.services.agent_money import get_agent_money
+from app.services.receipts import ReceiptService, get_receipt_service
 from app.services.service_registry import get_service_registry
 from app.trust.adapters import McpGovernedAdapter
 from tests.test_trust_helpers import create_tool_permit, provision_agent_wallet
@@ -411,3 +413,263 @@ async def test_adapter_hook_traces_success_and_denial(
     finally:
         registry.unregister_local("langfuse-echo")
         registry.unregister_local("langfuse-other")
+
+
+# --- adapter cancellation hook -------------------------------------------------
+#
+# A mid-flight cancellation (client disconnect, request timeout, shutdown)
+# raises asyncio.CancelledError out of the pipeline. CancelledError inherits
+# from BaseException, not Exception, so the adapter's error clause never
+# sees it — these tests pin the dedicated cancellation clause that keeps the
+# receipt → trace link from dangling when a receipt was already persisted,
+# and prove the cancellation itself is never swallowed.
+
+
+def _configure_langfuse_env(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.example.test")
+
+
+def _record_schedule(monkeypatch) -> list:
+    recorded: list = []
+    monkeypatch.setattr(
+        langfuse_tracing,
+        "schedule_invoke_trace",
+        lambda **kwargs: recorded.append(kwargs),
+    )
+    return recorded
+
+
+async def _cancel_scenario(client, *, service_id, func, idempotency_key):
+    """Provision a wallet + permit and build the adapter request for a tool."""
+    provisioned = await provision_agent_wallet(client)
+    wallet_id = provisioned["agent_wallet_id"]
+    api_key = provisioned["agent_headers"]["X-API-Key"]
+    registry = get_service_registry()
+    registry.register_local(
+        service_id=service_id,
+        name=service_id,
+        description="Governed tool for Langfuse cancellation tests",
+        category=ServiceCategory.AGENT_COMMS,
+        func=func,
+        credits_per_unit=2.0,
+        unit_name="call",
+    )
+    permit = await create_tool_permit(
+        client,
+        wallet_id=wallet_id,
+        key_id=provisioned["key_id"],
+        tool_name=service_id,
+    )
+    auth = await get_auth_context(api_key)
+    money = get_agent_money()
+    adapter = McpGovernedAdapter()
+    raw = {
+        "params": {
+            "name": service_id,
+            "arguments": {"message": "hi"},
+            "mcpContext": {
+                "wallet_id": wallet_id,
+                "permit_id": permit["permit_id"],
+                "idempotency_key": idempotency_key,
+            },
+        }
+    }
+    request = await adapter.normalize_request(raw, auth=auth, money=money)
+    return adapter, request, permit, wallet_id
+
+
+@pytest.mark.anyio
+async def test_adapter_cancelled_invoke_schedules_cancelled_trace(
+    client, clean_database, monkeypatch
+):
+    _configure_langfuse_env(monkeypatch)
+    recorded = _record_schedule(monkeypatch)
+
+    entered = asyncio.Event()
+    never = asyncio.Event()
+
+    async def hung_tool(message="ok"):
+        entered.set()
+        await never.wait()
+        return {"message": message}
+
+    registry = get_service_registry()
+    try:
+        adapter, request, permit, _wallet_id = await _cancel_scenario(
+            client,
+            service_id="langfuse-cancel-hung",
+            func=hung_tool,
+            idempotency_key="langfuse-cancel-1",
+        )
+        task = asyncio.create_task(adapter.invoke(request))
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        task.cancel()
+        # The cancellation itself must propagate unswallowed — asyncio's
+        # cancellation accounting depends on it.
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # On the pre-fix code this list is empty: the cancel matched
+        # neither the success path nor the `except Exception` clause, so
+        # no trace was ever scheduled for the cancelled invoke.
+        assert len(recorded) == 1
+        trace = recorded[0]
+        assert trace["tool_name"] == "langfuse-cancel-hung"
+        assert trace["permit_id"] == permit["permit_id"]
+        assert trace["receipt_id"] is None
+        assert trace["outcome"] == "cancelled"
+        assert trace["error_type"] == "CancelledError"
+        assert trace["idempotency_key"] == "langfuse-cancel-1"
+        assert isinstance(trace["latency_ms"], int)
+        # The emitted id is the scope-minted one, in canonical OTLP form.
+        assert trace["trace_id"] is not None
+        assert uuid.UUID(trace["trace_id"]).hex == trace["trace_id"]
+    finally:
+        registry.unregister_local("langfuse-cancel-hung")
+
+
+@pytest.mark.anyio
+async def test_adapter_cancel_after_receipt_emits_the_stored_trace_id(
+    client, clean_database, monkeypatch
+):
+    _configure_langfuse_env(monkeypatch)
+    recorded = _record_schedule(monkeypatch)
+
+    # Arm the cancel on receipt creation: the wrapped create_receipt
+    # persists the receipt through the real service, then blocks, so the
+    # cancellation lands at an await *after* the receipt row exists —
+    # the dangling-link window.
+    real_create_receipt = ReceiptService.create_receipt
+    persisted: list = []
+    receipt_persisted = asyncio.Event()
+    never = asyncio.Event()
+
+    async def create_then_block(self, **kwargs):
+        receipt = await real_create_receipt(self, **kwargs)
+        persisted.append(receipt)
+        receipt_persisted.set()
+        await never.wait()
+        return receipt
+
+    registry = get_service_registry()
+    try:
+        adapter, request, _permit, _wallet_id = await _cancel_scenario(
+            client,
+            service_id="langfuse-cancel-receipt",
+            func=lambda message="ok": {"message": message},
+            idempotency_key="langfuse-cancel-2",
+        )
+        monkeypatch.setattr(ReceiptService, "create_receipt", create_then_block)
+        task = asyncio.create_task(adapter.invoke(request))
+        await asyncio.wait_for(receipt_persisted.wait(), timeout=10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert len(persisted) == 1
+        assert len(recorded) == 1
+        trace = recorded[0]
+        assert trace["outcome"] == "cancelled"
+        assert trace["error_type"] == "CancelledError"
+        # Accepted asymmetry: the adapter cannot know the id of a receipt
+        # persisted inside the pipeline, so the trace metadata omits it;
+        # the forward link below is the invariant that matters.
+        assert trace["receipt_id"] is None
+        stored = await get_receipt_service().get_receipt(persisted[0].receipt_id)
+        assert stored is not None
+        assert stored.langfuse_trace_id is not None
+        # Exact equality, not a pattern: the emitted trace id is the id
+        # the receipt stored, so the receipt → trace lookup resolves.
+        assert trace["trace_id"] == stored.langfuse_trace_id
+    finally:
+        registry.unregister_local("langfuse-cancel-receipt")
+
+
+@pytest.mark.anyio
+async def test_adapter_cancel_before_receipt_leaves_no_receipt(
+    client, clean_database, monkeypatch
+):
+    _configure_langfuse_env(monkeypatch)
+    recorded = _record_schedule(monkeypatch)
+
+    entered = asyncio.Event()
+    never = asyncio.Event()
+
+    async def hung_tool(message="ok"):
+        entered.set()
+        await never.wait()
+        return {"message": message}
+
+    registry = get_service_registry()
+    try:
+        adapter, request, _permit, wallet_id = await _cancel_scenario(
+            client,
+            service_id="langfuse-cancel-early",
+            func=hung_tool,
+            idempotency_key="langfuse-cancel-3",
+        )
+        task = asyncio.create_task(adapter.invoke(request))
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # The tool was entered but never returned, so no receipt exists
+        # for this invoke — nothing can dangle — yet the cancelled invoke
+        # still gets its one trace, with no receipt id to point at.
+        _, total = await get_receipt_service().list_receipts(
+            wallet_id=wallet_id, tool="langfuse-cancel-early"
+        )
+        assert total == 0
+        assert len(recorded) == 1
+        assert recorded[0]["outcome"] == "cancelled"
+        assert recorded[0]["error_type"] == "CancelledError"
+        assert recorded[0]["receipt_id"] is None
+    finally:
+        registry.unregister_local("langfuse-cancel-early")
+
+
+@pytest.mark.anyio
+async def test_adapter_cancelled_invoke_unconfigured_emits_nothing(
+    client, clean_database, monkeypatch
+):
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    emitted: list = []
+
+    async def fake_emit(config, **kwargs):
+        emitted.append(kwargs)
+
+    # The real schedule_invoke_trace stays in place: unconfigured, it
+    # must no-op even on the new cancellation path (fail-open contract).
+    monkeypatch.setattr(langfuse_tracing, "emit_invoke_trace", fake_emit)
+
+    entered = asyncio.Event()
+    never = asyncio.Event()
+
+    async def hung_tool(message="ok"):
+        entered.set()
+        await never.wait()
+        return {"message": message}
+
+    registry = get_service_registry()
+    try:
+        adapter, request, _permit, _wallet_id = await _cancel_scenario(
+            client,
+            service_id="langfuse-cancel-unconfigured",
+            func=hung_tool,
+            idempotency_key="langfuse-cancel-4",
+        )
+        task = asyncio.create_task(adapter.invoke(request))
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert emitted == []
+    finally:
+        registry.unregister_local("langfuse-cancel-unconfigured")
