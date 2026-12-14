@@ -183,6 +183,64 @@ def test_log_named_helper_that_does_not_log_is_flagged(tmp_path: Path) -> None:
     assert len(findings) == 1
 
 
+def test_log_helper_returning_false_does_not_qualify(tmp_path: Path) -> None:
+    source = (
+        _HEADER
+        + "def _log_failure_once():\n"
+        + "    return False\n"
+        + "\n\n"
+        + "def f():\n"
+        + "    try:\n"
+        + "        risky()\n"
+        + "    except Exception:  # noqa: BLE001 -- probe\n"
+        + "        _log_failure_once()\n"
+    )
+    root = _repo(tmp_path, source)
+    findings, _ = noqa_check.find_violations(root)
+    assert len(findings) == 1
+
+
+def test_log_helper_calling_another_helper_does_not_qualify(
+    tmp_path: Path,
+) -> None:
+    source = (
+        _HEADER
+        + "def _emit_failure():\n"
+        + '    logger.debug("emitted")\n'
+        + "\n\n"
+        + "def _log_failure_once():\n"
+        + "    _emit_failure()\n"
+        + "\n\n"
+        + "def f():\n"
+        + "    try:\n"
+        + "        risky()\n"
+        + "    except Exception:  # noqa: BLE001 -- probe\n"
+        + "        _log_failure_once()\n"
+    )
+    root = _repo(tmp_path, source)
+    findings, _ = noqa_check.find_violations(root)
+    assert len(findings) == 1
+
+
+def test_log_helper_with_logger_method_on_any_receiver_qualifies(
+    tmp_path: Path,
+) -> None:
+    source = (
+        _HEADER
+        + "def _log_failure_once():\n"
+        + '    telemetry.error("otel_tracing_failure")\n'
+        + "\n\n"
+        + "def f():\n"
+        + "    try:\n"
+        + "        risky()\n"
+        + "    except Exception:  # noqa: BLE001 -- probe\n"
+        + "        _log_failure_once()\n"
+        + "        return\n"
+    )
+    root = _repo(tmp_path, source)
+    assert noqa_check.find_violations(root) == ([], [])
+
+
 def test_logging_helper_without_log_in_name_is_flagged(tmp_path: Path) -> None:
     source = (
         _HEADER
@@ -268,6 +326,13 @@ def test_counter_increment_on_a_non_metrics_mapping_is_flagged(
     assert len(findings) == 1
 
 
+def test_metrics_mapping_multiply_assign_is_flagged(tmp_path: Path) -> None:
+    body = '        _delivery_metrics["failures"] *= 1\n'
+    root = _repo(tmp_path, _handler(body))
+    findings, _ = noqa_check.find_violations(root)
+    assert len(findings) == 1
+
+
 def test_acceptance_marker_in_noqa_reason_is_not_flagged(tmp_path: Path) -> None:
     header = (
         "except Exception:  # noqa: BLE001 -- the unavailable verdict "
@@ -277,8 +342,59 @@ def test_acceptance_marker_in_noqa_reason_is_not_flagged(tmp_path: Path) -> None
     assert noqa_check.find_violations(root) == ([], [])
 
 
+def test_acceptance_marker_without_a_reason_is_flagged(tmp_path: Path) -> None:
+    header = "except Exception:  # noqa: BLE001 -- [rule4-accepted]"
+    root = _repo(tmp_path, _handler("        pass\n", header))
+    findings, _ = noqa_check.find_violations(root)
+    assert len(findings) == 1
+
+
+def test_acceptance_marker_with_punctuation_only_is_flagged(
+    tmp_path: Path,
+) -> None:
+    header = "except Exception:  # noqa: BLE001 -- [rule4-accepted] ---"
+    root = _repo(tmp_path, _handler("        pass\n", header))
+    findings, _ = noqa_check.find_violations(root)
+    assert len(findings) == 1
+
+
+def test_acceptance_marker_with_two_word_reason_is_flagged(
+    tmp_path: Path,
+) -> None:
+    header = "except Exception:  # noqa: BLE001 -- verdict returned [rule4-accepted]"
+    root = _repo(tmp_path, _handler("        pass\n", header))
+    findings, _ = noqa_check.find_violations(root)
+    assert len(findings) == 1
+
+
 def test_marker_outside_the_noqa_comment_does_not_count(tmp_path: Path) -> None:
     source = _handler("        pass  # [rule4-accepted]\n")
     root = _repo(tmp_path, source)
     findings, _ = noqa_check.find_violations(root)
     assert len(findings) == 1
+
+
+def test_unparseable_file_is_a_scan_error_not_a_silent_skip(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, "app/broken.py", "def broken(:\n")
+    findings, bridge, errors = noqa_check.scan_violations(tmp_path)
+    assert findings == []
+    assert bridge == []
+    assert len(errors) == 1
+    path, reason = errors[0]
+    assert path.name == "broken.py"
+    assert "SyntaxError" in reason
+
+
+def test_find_violations_wrapper_still_counts_on_a_broken_tree(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, "app/broken.py", "def broken(:\n")
+    assert noqa_check.find_violations(tmp_path) == ([], [])
+
+
+def test_main_strict_fails_on_an_incomplete_scan(tmp_path: Path) -> None:
+    _write(tmp_path, "app/broken.py", "def broken(:\n")
+    assert noqa_check.main(["--root", str(tmp_path), "--strict"]) == 1
+    assert noqa_check.main(["--root", str(tmp_path)]) == 0
