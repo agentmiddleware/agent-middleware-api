@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 #
-# CodeRabbit is switched off for this repository.
+# CodeRabbit automatic review is enabled for this repository.
 #
 # Until now it was configured entirely from the CodeRabbit organization UI,
 # with nothing in the repo recording that choice. This file makes the decision
@@ -14,9 +14,9 @@
 # this file as the statement of intent.
 #
 # Manual invocation (`@coderabbitai review` in a PR comment) still works while
-# the app is installed. That is deliberate: it keeps a second opinion one
-# comment away on a change where it is wanted, without a bot commenting on
-# every PR.
+# the app is installed. Automatic review is on, so CodeRabbit reviews pull
+# requests without that comment; the comment remains a way to request a review
+# on a change where one is wanted.
 #
 # Cost of this, recorded so it is a decision and not a drift: on #433
 # CodeRabbit was the only reviewer to catch the read-then-charge race in the
@@ -28,7 +28,7 @@
 
 reviews:
   auto_review:
-    enabled: false
+    enabled: true
     drafts: false
   review_status: false
   high_level_summary: false
