@@ -25,6 +25,10 @@ from ..db.models import KYCVerificationModel, WalletModel
 from ..core.config import get_settings
 from ..schemas.billing import KYCDocumentType, KYCStatus, WalletStatus
 from .agent_money import WalletNotFoundError
+from .stripe_webhook_verification import (
+    StripeWebhookVerificationError,
+    verify_stripe_webhook_event,
+)
 from .wallet_status import SPENDABLE_WALLET_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -326,18 +330,39 @@ class KYCService:
         Returns:
             True if processed successfully, False on signature failure
         """
+        # Identity endpoints registered separately in Stripe get their own
+        # signing secret; fall back to the payments secret for
+        # single-endpoint registrations. Verification goes through the
+        # shared helper, which fails closed when no secret is configured
+        # and normalizes both Stripe failure modes (ValueError and
+        # stripe.SignatureVerificationError, which is not a ValueError
+        # subclass) into one rejection the router maps to 400.
+        secret = (
+            settings.STRIPE_IDENTITY_WEBHOOK_SECRET.get_secret_value()
+            or settings.STRIPE_WEBHOOK_SECRET.get_secret_value()
+        )
         try:
-            event = stripe.Webhook.construct_event(
+            event = verify_stripe_webhook_event(
                 payload,
                 sig_header,
-                settings.STRIPE_WEBHOOK_SECRET.get_secret_value(),
+                secret,
+                endpoint="stripe/identity",
             )
-        # SignatureVerificationError is a StripeError, not a ValueError, so it
-        # must be named: otherwise a bad signature escapes as a 500.
-        except (ValueError, stripe.SignatureVerificationError) as e:
-            logger.error(f"Invalid Stripe signature: {e}")
+        except StripeWebhookVerificationError:
             return False
 
+        await self.process_event(event)
+        return True
+
+    async def process_event(self, event: Any) -> None:
+        """
+        Dispatch an already-verified Stripe event to its KYC handler.
+
+        Split out from handle_webhook so the payments webhook — which
+        receives Identity events whenever Stripe subscribes them to the
+        main endpoint — can hand over events it has already verified
+        instead of dropping them.
+        """
         handler_map = {
             "identity.verification_session.verified": (
                 self._handle_verification_verified
@@ -354,8 +379,6 @@ class KYCService:
         else:
             logger.debug(f"Ignoring unhandled event type: {event['type']}")
 
-        return True
-
     async def _handle_verification_verified(self, verification_session: dict) -> None:
         """Handle successful KYC verification."""
         session_id = verification_session["id"]
@@ -370,6 +393,18 @@ class KYCService:
 
             if not verification:
                 logger.error(f"Verification not found for session {session_id}")
+                return
+
+            if verification.status == "verified":
+                # Duplicate delivery — Stripe retries, and the same event
+                # can also arrive on both webhook endpoints when both are
+                # subscribed. The approval is already recorded; ack
+                # without re-sending the approval notification or
+                # churning the verification timestamps.
+                logger.info(
+                    f"Ignoring duplicate verified event for verification "
+                    f"{verification.verification_id}"
+                )
                 return
 
             verified_at = utc_now()
