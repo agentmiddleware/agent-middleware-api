@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from decimal import Decimal
@@ -25,6 +26,8 @@ from app.services.signing_keys import (
     sha256_hex,
 )
 
+
+logger = logging.getLogger(__name__)
 
 _REASON_CODE_PATTERN = re.compile(r"[a-z][a-z0-9_.:-]{0,127}\Z")
 
@@ -543,7 +546,11 @@ class ReceiptService:
                     except Exception:  # noqa: BLE001, S110 -- rollback is best-effort on a possibly broken connection; recovery proceeds on a fresh session and the original error is re-raised
                         # Recovery uses a fresh session because this connection may
                         # be exactly what lost the commit acknowledgement.
-                        pass
+                        logger.warning(
+                            "receipt write rollback failed; recovery proceeds on a "
+                            "fresh session",
+                            exc_info=True,
+                        )
                     if idempotency_record_id is not None:
                         async with factory() as recovery_session:
                             existing = await existing_response(recovery_session)
