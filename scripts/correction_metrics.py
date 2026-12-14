@@ -17,6 +17,13 @@ docs/correction-to-check-rules.md:
   - Rule 1 bridge-file count on main at graduation: 45 findings, all
     covered by the per-file ignores in ruff.toml
   - Rule 2 at baseline: 0 findings; Rule 3 at baseline: 0 findings
+  - Rule 4 (graduated 2026-12-14): baseline 28 silent findings in the
+    2026-12-14 candidate census on main (98 in-scope noqa-BLE001 broad
+    handlers), measured with the unrefined checker; the graduated
+    checker (same-module log-helper calls, exception sinks, and
+    metrics counters count as observable; the [rule4-accepted] marker
+    honors downstream observability) is what the Rule 4 count below
+    uses.
 
 A measurement that cannot be taken (ruff missing or erroring, connector
 unreachable) is reported as "not measured" with the reason — never as a
@@ -60,6 +67,7 @@ BASELINE = {
     "rule1_bridge_on_main": 45,
     "rule2": 0,
     "rule3": 0,
+    "rule4": 28,
 }
 
 RULE1_CODES = ("BLE001", "S110", "S112")
@@ -129,6 +137,14 @@ def count_literal_tool_names() -> int:
     import check_literal_tool_names as literal_check
 
     return len(literal_check.find_violations(REPO_ROOT))
+
+
+def count_noqa_log_or_raise() -> int:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import check_noqa_log_or_raise as noqa_check
+
+    findings, _bridge_findings = noqa_check.find_violations(REPO_ROOT)
+    return len(findings)
 
 
 def _fetch_closed_pr_page(page: int) -> list[dict[str, object]] | str:
@@ -240,6 +256,7 @@ def build_report(*, with_github: bool) -> str:
     app_counts = run_ruff_counts(["app/"])
     bridge_counts = run_ruff_counts(list(BRIDGE_FILES))
     rule2_now = count_literal_tool_names()
+    rule4_now = count_noqa_log_or_raise()
 
     rule1_now = None
     rule3_now = None
@@ -278,6 +295,19 @@ def build_report(*, with_github: bool) -> str:
         f"| Rule 2 — literal tool names | {BASELINE['rule2']} | {rule2_now} |",
         f"| Rule 3 — PGH003 (uncoded type: ignore) | {BASELINE['rule3']} | "
         f"{_count_cell(rule3_now)} |",
+        f"| Rule 4 — noqa'd broad catch must log or re-raise | "
+        f"{BASELINE['rule4']} | {rule4_now} |",
+        "",
+        "Rule 4 graduated 2026-12-14 with Christopher's approval: CI runs",
+        "`scripts/check_noqa_log_or_raise.py --strict` beside the Rule 2",
+        "step, so a silent noqa'd catch blocks the merge. Its baseline is",
+        "the 2026-12-14 candidate census (28 silent of 98 in-scope",
+        "handlers, unrefined checker); the current count uses the",
+        "graduated checker, which also counts same-module logging",
+        "helpers, exception sinks, and metrics counters as observable,",
+        "and honors the [rule4-accepted] marker for the two sites whose",
+        "observability lives downstream (jev_guard's verdict, the",
+        "health payload).",
         "",
         "The blocking configs are the law: on a clean tree the graduated",
         "rules report zero *unexempted* findings (every remaining instance",
