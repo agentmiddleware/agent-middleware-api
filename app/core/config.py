@@ -310,6 +310,14 @@ class Settings(BaseSettings):
     MCP_UPSTREAM_URL: str = ""
     MCP_UPSTREAM_TOOL_NAME: str = ""
     MCP_UPSTREAM_PUBLIC_TOOL_ID: str = ""
+    # Additional tools exposed by the SAME upstream MCP server, as a JSON
+    # array of {"tool_name": ..., "public_tool_id": ...} objects. Empty (the
+    # default) keeps the historical single-tool behavior exactly: only
+    # MCP_UPSTREAM_TOOL_NAME / MCP_UPSTREAM_PUBLIC_TOOL_ID are registered.
+    # Every listed tool is governed independently (own public tool id, own
+    # permit scope, own dispatch attempts) but shares the upstream URL,
+    # bearer token, timeouts, and MCP_UPSTREAM_CREDITS_PER_CALL.
+    MCP_UPSTREAM_TOOLS: str = ""
     MCP_UPSTREAM_BEARER_TOKEN: SecretStr = SecretStr("")
     MCP_UPSTREAM_CREDITS_PER_CALL: Decimal = Decimal("0")
     MCP_UPSTREAM_CONNECT_TIMEOUT_SECONDS: float = 5.0
