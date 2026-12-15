@@ -2218,10 +2218,6 @@ def test_compare_retry_figure_background_follows_theme_token() -> None:
     )
     assert figure_background.group(1).strip() == "var(--compare-bg)"
 
-    # Negative path: the pre-fix hardcode must not satisfy the contract.
-    assert not re.fullmatch(r"var\(--home-(?:soft|bg)\)", "#fcfcfa")
-    assert not re.fullmatch(r"var\(--home-(?:soft|bg)\)", "var(--home-bg, #fcfcfa)")
-
 
 def test_local_site_assets_exist() -> None:
     for path in (
