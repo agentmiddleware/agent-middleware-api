@@ -2194,7 +2194,9 @@ def test_compare_retry_figure_background_follows_theme_token() -> None:
         stylesheet,
         flags=re.DOTALL,
     )
-    assert page_block and figure_block, "compare.css missing .compare-page or .retry-figure"
+    assert page_block and figure_block, (
+        "compare.css missing .compare-page or .retry-figure"
+    )
 
     compare_bg = re.search(
         r"--compare-bg\s*:\s*([^;]+);",
