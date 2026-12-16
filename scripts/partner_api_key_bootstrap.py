@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from typing import Any
 from urllib.parse import urlparse
 
@@ -62,11 +63,11 @@ def _bootstrap_key(cli_value: str | None) -> str:
     )
 
 
-def _write_key_file(path: str, api_key: str) -> None:
-    """Write api_key to a new file created exclusively with mode 0600.
+def _reserve_key_file(path: str) -> int:
+    """Create PATH exclusively with mode 0600 and return an open fd.
 
-    Uses O_CREAT|O_EXCL so we never overwrite an existing path. Callers must
-    treat the path as secret once written.
+    Call before minting so a bad destination fails closed without stranding a
+    one-shot api_key. Caller owns the fd (write then close).
     """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
@@ -75,18 +76,45 @@ def _write_key_file(path: str, api_key: str) -> None:
     except OSError:
         os.close(fd)
         raise
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(api_key)
-        handle.write("\n")
+    return fd
 
 
-def _print_human_summary(result: dict[str, Any], *, key_file: str | None) -> None:
-    """Print the human summary; keep the full api_key off non-TTY stdout.
+def _reserve_temp_key_file() -> tuple[int, str]:
+    """Create an exclusive 0600 tempfile for interactive (TTY) delivery."""
+    fd, path = tempfile.mkstemp(prefix="amw-partner-api-key-", suffix=".txt")
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        os.close(fd)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+    return fd, path
 
-    Interactive terminals (isatty) keep the legacy one-shot print. Captured
-    stdout (CI, pipes, redirects) must not receive the secret unless the
-    operator opted in via --key-only / --json, or passed --key-file to write
-    it to a 0600 file instead.
+
+def _finish_key_file(fd: int, path: str, api_key: str) -> None:
+    """Write api_key to an already-reserved fd and close it."""
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(api_key)
+            handle.write("\n")
+    except Exception:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+
+
+def _print_human_summary(result: dict[str, Any], *, key_file: str) -> None:
+    """Print the human summary without the full api_key on stdout.
+
+    The one-shot secret is delivered only via a 0600 key file (operator
+    --key-file, or an auto tempfile on a TTY). Explicit --key-only / --json
+    remain the stdout opt-ins. Never printing the secret here keeps captured
+    logs clean and clears clear-text-logging alerts on this path.
     """
     print("Partner API key bootstrap OK")
     print(f"  api_url:            {result['api_url']}")
@@ -94,15 +122,7 @@ def _print_human_summary(result: dict[str, Any], *, key_file: str | None) -> Non
     print(f"  agent_wallet_id:    {result['agent_wallet_id']}")
     print(f"  key_id:             {result['key_id']}")
     print(f"  key_prefix:         {result['key_prefix']}")
-
-    api_key = result["api_key"]
-    if key_file:
-        _write_key_file(key_file, api_key)
-        print(f"  api_key (once):     written to {key_file} (mode 0600)")
-        return
-
-    # main() already refused non-TTY without --key-file; TTY path only.
-    print(f"  api_key (once):     {api_key}")
+    print(f"  api_key (once):     written to {key_file} (mode 0600)")
 
 
 def _post(client: httpx.Client, path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -297,33 +317,59 @@ def main() -> int:
             "(for operator record-keeping)"
         )
 
-    # Fail closed before minting: a non-TTY human summary has nowhere safe to
-    # put the one-shot api_key unless the operator opted in (--key-only /
-    # --json / --key-file). Refuse early so we do not create a key we cannot
-    # deliver.
+    # Human summary never prints the full api_key (CodeQL / CI log safety).
+    # Reserve the destination file before minting so a bad path fails closed
+    # without stranding a one-shot secret. Non-TTY without --key-file refuses;
+    # TTY without --key-file gets an exclusive 0600 tempfile.
     human_summary = not args.key_only and not args.json
-    if human_summary and not args.key_file and not sys.stdout.isatty():
-        raise SystemExit(
-            "error: refusing to print api_key to non-TTY stdout "
-            "(would land in CI logs / captured output); "
-            "use --key-only, --json, or --key-file PATH"
-        )
+    key_fd: int | None = None
+    key_path: str | None = None
+    if human_summary:
+        try:
+            if args.key_file:
+                key_path = args.key_file
+                key_fd = _reserve_key_file(key_path)
+            elif sys.stdout.isatty():
+                key_fd, key_path = _reserve_temp_key_file()
+            else:
+                raise SystemExit(
+                    "error: refusing to print api_key to non-TTY stdout "
+                    "(would land in CI logs / captured output); "
+                    "use --key-only, --json, or --key-file PATH"
+                )
+        except OSError as exc:
+            raise SystemExit(
+                f"error: cannot create --key-file {args.key_file!r}: {exc}"
+            ) from exc
 
-    result = provision(
-        api_url=args.api_url,
-        bootstrap_key=_bootstrap_key(args.bootstrap_key),
-        sponsor_name=args.sponsor_name,
-        agent_id=args.agent_id,
-        budget_credits=args.budget_credits,
-        initial_credits=args.initial_credits,
-        key_name=args.key_name,
-        sponsor_wallet_id=args.sponsor_wallet_id,
-        agent_wallet_id=args.agent_wallet_id,
-        daily_limit=args.daily_limit,
-        expires_in_days=args.expires_in_days,
-        max_uses=args.max_uses,
-        json_mode=args.json,
-    )
+    try:
+        result = provision(
+            api_url=args.api_url,
+            bootstrap_key=_bootstrap_key(args.bootstrap_key),
+            sponsor_name=args.sponsor_name,
+            agent_id=args.agent_id,
+            budget_credits=args.budget_credits,
+            initial_credits=args.initial_credits,
+            key_name=args.key_name,
+            sponsor_wallet_id=args.sponsor_wallet_id,
+            agent_wallet_id=args.agent_wallet_id,
+            daily_limit=args.daily_limit,
+            expires_in_days=args.expires_in_days,
+            max_uses=args.max_uses,
+            json_mode=args.json,
+        )
+    except BaseException:
+        if key_fd is not None:
+            try:
+                os.close(key_fd)
+            except OSError:
+                pass
+            if key_path is not None:
+                try:
+                    os.unlink(key_path)
+                except OSError:
+                    pass
+        raise
 
     if args.key_only:
         # Explicit opt-in: operators piping into a secret store.
@@ -333,7 +379,9 @@ def main() -> int:
         # Never print bootstrap_key. This lets `jq -r .api_key` work.
         print(json.dumps(result, indent=2))
     else:
-        _print_human_summary(result, key_file=args.key_file)
+        assert key_fd is not None and key_path is not None
+        _finish_key_file(key_fd, key_path, result["api_key"])
+        _print_human_summary(result, key_file=key_path)
     return 0
 
 

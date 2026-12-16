@@ -1,8 +1,8 @@
 """SEL-828: bootstrap human summary must not leak api_key onto non-TTY stdout.
 
 --key-only and --json remain explicit opt-ins that emit the key. The default
-human summary path must refuse (or write via --key-file) when stdout is not a
-TTY, so captured CI/shell output never holds the full secret.
+human summary path never prints the full secret: non-TTY refuses without
+--key-file; TTY writes a 0600 tempfile (or --key-file).
 """
 
 from __future__ import annotations
@@ -134,11 +134,47 @@ def test_key_file_writes_0600_and_keeps_key_off_stdout(
     mode = stat.S_IMODE(os.stat(key_path).st_mode)
     assert mode == 0o600
     assert "amw_live_" in captured.out  # key_prefix still shown
-    assert str(key_path) in captured.out or str(key_path) in captured.err
+    assert str(key_path) in captured.out
 
 
-def test_human_summary_tty_still_prints_api_key(monkeypatch, capsys):
+def test_human_summary_tty_writes_temp_key_file_not_stdout(monkeypatch, capsys):
     code, captured = _run_main(monkeypatch, capsys, tty=True)
     assert code == 0
-    assert f"api_key (once):     {FULL_API_KEY}" in captured.out
+    assert FULL_API_KEY not in captured.out
     assert BOOTSTRAP_SECRET not in captured.out + captured.err
+    assert "written to " in captured.out
+    assert "amw_live_" in captured.out
+    # Extract path from summary line and confirm 0600 contents.
+    marker = "api_key (once):     written to "
+    line = next(ln for ln in captured.out.splitlines() if marker in ln)
+    key_path = Path(line.split(marker, 1)[1].split(" (mode 0600)", 1)[0])
+    assert key_path.is_file()
+    assert key_path.read_text(encoding="utf-8").strip() == FULL_API_KEY
+    mode = stat.S_IMODE(os.stat(key_path).st_mode)
+    assert mode == 0o600
+    key_path.unlink(missing_ok=True)
+
+
+def test_key_file_existing_path_refuses_before_provision(
+    monkeypatch, capsys, tmp_path: Path
+):
+    """O_EXCL reservation must fail before minting when PATH already exists."""
+    key_path = tmp_path / "exists.api_key"
+    key_path.write_text("preexisting\n", encoding="utf-8")
+    provisioned = {"called": False}
+
+    def boom(**kwargs):
+        provisioned["called"] = True
+        raise AssertionError("provision must not run when key-file exists")
+
+    monkeypatch.setattr(bootstrap, "provision", boom)
+    code, captured = _run_main(
+        monkeypatch,
+        capsys,
+        "--key-file",
+        str(key_path),
+        tty=False,
+    )
+    assert code != 0
+    assert provisioned["called"] is False
+    assert key_path.read_text(encoding="utf-8") == "preexisting\n"
