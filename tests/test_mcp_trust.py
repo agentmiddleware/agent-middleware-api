@@ -814,9 +814,10 @@ async def test_governed_refund_failure_keeps_permit_budget_reserved(
     assert "request_id" in first.json()["error"]["data"]
     assert replay.json()["error"]["message"] == first.json()["error"]["message"]
     assert replay.json()["error"]["code"] == first.json()["error"]["code"]
-    assert replay.json()["error"]["data"]["receipt"] == first.json()["error"]["data"][
-        "receipt"
-    ]
+    assert (
+        replay.json()["error"]["data"]["receipt"]
+        == first.json()["error"]["data"]["receipt"]
+    )
     receipt = first.json()["error"]["data"]["receipt"]
     assert receipt["outcome"] == "failed_unrefunded"
     assert receipt["ledger_entry_id"]
