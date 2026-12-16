@@ -521,7 +521,7 @@ async def test_a_call_that_already_ran_is_never_told_to_retry(
 
     # The caller's real answer survived the contention, and so did the receipt
     # -- the whole reason the release absorbs rather than escalates.
-    assert "tool blew up" in detail["error"], detail
+    assert detail["error"] == "tool_execution_failed", detail
     assert detail["receipt"]["outcome"] == "failed_refunded", detail
     assert await _count_receipts() == 1
 
@@ -745,7 +745,7 @@ async def test_the_messages_surface_never_tells_a_charged_call_to_retry(
     assert error["code"] != -32005, error
     assert error["message"] != PermitWriteContendedError.reason, error
     # The caller's real answer and its receipt both survived.
-    assert "tool blew up" in error["message"], error
+    assert error["message"] == "tool_execution_failed", error
     assert await _count_receipts() == 1
 
 

@@ -117,6 +117,10 @@ from app.routers.mcp import (
     _internal_error,
     _json_nesting_depth_exceeds,
     _loads_strict_json,
+    _log_public_jsonrpc_message,
+    _needs_client_request_id,
+    _opaque_request_id,
+    _public_jsonrpc_message,
     _terminal_record_contended_data,
     _value_error_jsonrpc_code,
 )
@@ -599,7 +603,7 @@ async def _governed_tools_call(
             request_payload=request_payload,
         )
     except HumanApprovalPendingSignal as e:
-        reason = str(e)
+        reason = _public_jsonrpc_message(e, code=e.jsonrpc_code)
         pending_data = dict(e.data)
         if reason == "human_approval_pending":
             pending_data.setdefault("error", "authority_required")
@@ -675,7 +679,15 @@ async def _governed_tools_call(
             denial_data["receipt"] = e.receipt
         if e.details:
             denial_data["details"] = e.details
-        raise _mcp_error(-32003, str(e), denial_data or None) from e
+        # Fresh opaque id — do not reuse the JSON-RPC ``id``, which is often a
+        # short integer and collides with unrelated log text.
+        rid = _opaque_request_id()
+        public = _log_public_jsonrpc_message(
+            e, surface="/mcp", request_id=rid, code=-32003
+        )
+        if _needs_client_request_id(public):
+            denial_data["request_id"] = rid
+        raise _mcp_error(-32003, public, denial_data or None) from e
     except GovernedToolError as e:
         reason = str(e)
         if reason in _UNKNOWN_OUTCOME_LEAD:
@@ -704,19 +716,35 @@ async def _governed_tools_call(
         data = dict(e.extra_data)
         if e.receipt:
             data["receipt"] = e.receipt
-        raise _mcp_error(e.jsonrpc_code, str(e), data or None) from e
+        rid = _opaque_request_id()
+        public = _log_public_jsonrpc_message(
+            e, surface="/mcp", request_id=rid, code=e.jsonrpc_code
+        )
+        if _needs_client_request_id(public):
+            data["request_id"] = rid
+        raise _mcp_error(e.jsonrpc_code, public, data or None) from e
     except PermissionError as e:
-        raise _mcp_error(-32003, str(e)) from e
+        rid = _opaque_request_id()
+        public = _log_public_jsonrpc_message(
+            e, surface="/mcp", request_id=rid, code=-32003
+        )
+        permission_data: dict[str, Any] | None = (
+            {"request_id": rid} if _needs_client_request_id(public) else None
+        )
+        raise _mcp_error(-32003, public, permission_data) from e
     except InvalidIdempotencyKeyError as e:
-        raise _mcp_error(-32602, str(e), e.as_error_data()) from e
+        public = _public_jsonrpc_message(e, code=-32602)
+        raise _mcp_error(-32602, public, e.as_error_data()) from e
     except GovernedRequestInvalid as e:
-        raise _mcp_error(-32602, str(e)) from e
+        public = _public_jsonrpc_message(e, code=-32602)
+        raise _mcp_error(-32602, public) from e
     except ValueError as e:
         code = _value_error_jsonrpc_code(str(e))
         if code is None:
             error = _internal_error(e, surface="/mcp", request_id=request_id)
             raise _mcp_error(error["code"], error["message"], error["data"]) from e
-        raise _mcp_error(code, str(e), getattr(e, "error_data", None)) from e
+        public = _public_jsonrpc_message(e, code=code)
+        raise _mcp_error(code, public, getattr(e, "error_data", None)) from e
     except McpError:
         raise
     except Exception as e:
