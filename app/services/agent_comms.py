@@ -23,6 +23,7 @@ from enum import Enum
 from typing import Any
 
 from ..core.auth import AuthContext
+from ..core.config import get_settings
 from ..core.durable_state import get_durable_state
 from ..core.runtime_mode import is_simulation, require_simulation
 from .agent_comms_store import CommsMessageStore, compute_payload_hash
@@ -122,10 +123,64 @@ class RegisteredAgent:
 
 _OWNER_WALLET_PREFIX = "wallet:"
 _DIGEST_PREFIX = "sha256:"
+# Keyed owner digests (HMAC-SHA256 under API_KEY_PEPPER). Distinct from the
+# legacy unpeppered ``sha256:`` form so dual-read can accept both without a
+# rewrite migration. Domain-separated so the digest is not interchangeable
+# with ``hash_api_key`` rows in the API-key table.
+_HMAC_DIGEST_PREFIX = "hmac-sha256:"
+_OWNER_DIGEST_DOMAIN = b"agent-comms.owner-identity.v1|"
+
+
+def _owner_pepper() -> bytes | None:
+    """Same ``API_KEY_PEPPER`` as api_key_service; empty means legacy digests."""
+    raw = get_settings().API_KEY_PEPPER
+    secret = raw.get_secret_value() if hasattr(raw, "get_secret_value") else raw
+    if not secret:
+        return None
+    return str(secret).encode("utf-8")
+
+
+def _legacy_digest(secret: str) -> str:
+    """Unpeppered SHA-256 owner/agent digest (pre-SEL-829 form)."""
+    return _DIGEST_PREFIX + hashlib.sha256(secret.encode()).hexdigest()
+
+
+def _keyed_digest(secret: str, pepper: bytes) -> str:
+    """Peppered, domain-separated HMAC-SHA256 digest for new owner identities."""
+    mac = hmac.new(
+        pepper, _OWNER_DIGEST_DOMAIN + secret.encode("utf-8"), hashlib.sha256
+    )
+    return _HMAC_DIGEST_PREFIX + mac.hexdigest()
 
 
 def _digest(secret: str) -> str:
-    return _DIGEST_PREFIX + hashlib.sha256(secret.encode()).hexdigest()
+    """Digest for new writes.
+
+    When ``API_KEY_PEPPER`` is set this is a keyed HMAC; otherwise the legacy
+    unpeppered ``sha256:`` form so empty-pepper local/dev stays unchanged.
+    """
+    pepper = _owner_pepper()
+    if pepper:
+        return _keyed_digest(secret, pepper)
+    return _legacy_digest(secret)
+
+
+def _digest_candidates(secret: str) -> list[str]:
+    """All digests that could match a stored identity for ``secret``.
+
+    Peppered first when configured, then the legacy unpeppered digest so
+    owner identities written before the pepper was set keep matching.
+    """
+    candidates: list[str] = []
+    pepper = _owner_pepper()
+    if pepper:
+        candidates.append(_keyed_digest(secret, pepper))
+    candidates.append(_legacy_digest(secret))
+    return candidates
+
+
+def _is_digested_credential(value: str) -> bool:
+    return value.startswith((_DIGEST_PREFIX, _HMAC_DIGEST_PREFIX))
 
 
 def owner_identity(auth: AuthContext) -> str:
@@ -143,14 +198,27 @@ def caller_owns_agent(agent: RegisteredAgent, auth: AuthContext) -> bool:
     ``AgentRegistry._scrub_plaintext_credentials``), so an API-key caller also
     matches on the digest of its own key. A JWT caller never does: its
     ``raw_key`` is not the credential that registered the agent.
+
+    When a pepper is configured, both the keyed digest and the legacy
+    ``sha256:`` digest are accepted so existing stored owner identities keep
+    matching without a rewrite migration.
     """
     if not agent.owner_key:
         return False
     candidates = [owner_identity(auth)]
     if auth.source != "jwt":
-        candidates.append(_digest(auth.raw_key))
+        candidates.extend(_digest_candidates(auth.raw_key))
     stored = agent.owner_key.encode()
-    return any(hmac.compare_digest(stored, c.encode()) for c in candidates)
+    # Deduplicate while preserving order so compare_digest runs once per form.
+    seen: set[bytes] = set()
+    for candidate in candidates:
+        encoded = candidate.encode()
+        if encoded in seen:
+            continue
+        seen.add(encoded)
+        if hmac.compare_digest(stored, encoded):
+            return True
+    return False
 
 
 def _parse_dt(value: Any) -> datetime | None:
@@ -194,11 +262,11 @@ class AgentRegistry:
         """
         changed = False
         if agent.owner_key and not agent.owner_key.startswith(
-            (_OWNER_WALLET_PREFIX, _DIGEST_PREFIX)
+            (_OWNER_WALLET_PREFIX, _DIGEST_PREFIX, _HMAC_DIGEST_PREFIX)
         ):
             agent.owner_key = _digest(agent.owner_key)
             changed = True
-        if agent.api_key and not agent.api_key.startswith(_DIGEST_PREFIX):
+        if agent.api_key and not _is_digested_credential(agent.api_key):
             agent.api_key = _digest(agent.api_key)
             changed = True
         return changed
