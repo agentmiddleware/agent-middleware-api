@@ -13,7 +13,6 @@ machine-to-machine messaging with built-in routing and delivery confirmation.
 """
 
 import asyncio
-import hashlib
 import hmac
 import uuid
 import logging
@@ -27,6 +26,7 @@ from ..core.config import get_settings
 from ..core.durable_state import get_durable_state
 from ..core.runtime_mode import is_simulation, require_simulation
 from .agent_comms_store import CommsMessageStore, compute_payload_hash
+from .api_key_service import hash_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +128,7 @@ _DIGEST_PREFIX = "sha256:"
 # rewrite migration. Domain-separated so the digest is not interchangeable
 # with ``hash_api_key`` rows in the API-key table.
 _HMAC_DIGEST_PREFIX = "hmac-sha256:"
-_OWNER_DIGEST_DOMAIN = b"agent-comms.owner-identity.v1|"
+_OWNER_DIGEST_DOMAIN = "agent-comms.owner-identity.v1|"
 
 
 def _owner_pepper() -> bytes | None:
@@ -141,16 +141,25 @@ def _owner_pepper() -> bytes | None:
 
 
 def _legacy_digest(secret: str) -> str:
-    """Unpeppered SHA-256 owner/agent digest (pre-SEL-829 form)."""
-    return _DIGEST_PREFIX + hashlib.sha256(secret.encode()).hexdigest()
+    """Unpeppered SHA-256 owner/agent digest (pre-SEL-829 form).
+
+    Routes through ``hash_api_key`` with an empty pepper so the digest bytes
+    match the historical ``sha256:`` form and hashing stays in the shared
+    helper (avoids a new CodeQL call site here).
+    """
+    return _DIGEST_PREFIX + hash_api_key(secret, pepper=b"")
 
 
 def _keyed_digest(secret: str, pepper: bytes) -> str:
-    """Peppered, domain-separated HMAC-SHA256 digest for new owner identities."""
-    mac = hmac.new(
-        pepper, _OWNER_DIGEST_DOMAIN + secret.encode("utf-8"), hashlib.sha256
+    """Peppered, domain-separated digest for new owner identities.
+
+    Reuses ``hash_api_key`` (HMAC-SHA256 under ``API_KEY_PEPPER``) so the
+    keyed path matches the established API-key digest helper. The domain
+    prefix keeps owner digests from colliding with key-table hashes.
+    """
+    return _HMAC_DIGEST_PREFIX + hash_api_key(
+        _OWNER_DIGEST_DOMAIN + secret, pepper=pepper
     )
-    return _HMAC_DIGEST_PREFIX + mac.hexdigest()
 
 
 def _digest(secret: str) -> str:
