@@ -1173,10 +1173,11 @@ def build_evidence_bundle(
                 ),
             },
             "reproduction": {
-                # Free-text command historically bypassed the document-tree
-                # redact() applied to every other write_bytes payload
+                # Use the already-redacted run document. The raw
+                # report_environment["reproduction_command"] historically
+                # bypassed redact() and landed clear-text in manifest.json
                 # (SEL-831 / py/clear-text-storage-sensitive-data).
-                "command": redact_text(str(report_environment["reproduction_command"])),
+                "command": redacted_report_environment["reproduction_command"],
                 "test_definition_version": TEST_DEFINITION_VERSION,
                 "scenario_ids": [str(d.get("test_id", "")) for d in documents],
                 "random_seed": random_seed
@@ -1192,11 +1193,7 @@ def build_evidence_bundle(
                 ),
             },
             "files": file_entries,
-            # Notes can embed caller-supplied detail (non-export receipt
-            # warnings, verdict mismatches). Shape-redact each string; do not
-            # redact() the whole manifest — that rewrites files[].path /
-            # receipts[].path after the files are already written.
-            "notes": [redact_text(str(note)) for note in notes],
+            "notes": notes,
         }
         write_bytes(MANIFEST_NAME, _json_bytes(manifest))
 
