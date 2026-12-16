@@ -176,6 +176,21 @@ def _is_public_integer_seed(key: str, value: Any) -> bool:
     )
 
 
+def _manifest_seed_value(value: Any) -> Any:
+    """Keep an integer random seed; redact a string (signing-seed shape).
+
+    The PRD requires the seed in the manifest. An integer carries no key
+    material. A string under ``seed`` / ``random_seed`` is the shape a
+    signing seed has and must go through the same key rule as the rest of
+    the bundle (SEL-831).
+    """
+    if value is None:
+        return None
+    if _is_public_integer_seed("random_seed", value):
+        return value
+    return redact({"random_seed": value})["random_seed"]
+
+
 def redact_text(value: str) -> str:
     """Apply the value-shape rules to one string.
 
@@ -1111,9 +1126,11 @@ def build_evidence_bundle(
             "software": _software_versions(),
             "runtime": _runtime_facts(),
             "test_configuration": redact(dict(test_configuration or {})),
-            "random_seed": random_seed
-            if random_seed is not None
-            else caller_environment.get("seed"),
+            "random_seed": _manifest_seed_value(
+                random_seed
+                if random_seed is not None
+                else caller_environment.get("seed")
+            ),
             "fault_injection_points": redact(injection_points),
             "scenarios": redact(_scenario_manifest_entries(documents, notes)),
             "receipts": receipt_index,
@@ -1187,9 +1204,11 @@ def build_evidence_bundle(
                 "scenario_ids": [
                     redact_text(str(d.get("test_id", ""))) for d in documents
                 ],
-                "random_seed": random_seed
-                if random_seed is not None
-                else caller_environment.get("seed"),
+                "random_seed": _manifest_seed_value(
+                    random_seed
+                    if random_seed is not None
+                    else caller_environment.get("seed")
+                ),
                 "python_version": sys.version.split()[0],
                 "note": (
                     "The command is recorded as the run supplied it. The bundle "

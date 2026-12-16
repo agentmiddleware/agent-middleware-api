@@ -35,6 +35,11 @@ ENV_SECRET = "amw_live_SEL831_process_env_secret66"
 RECEIPT_ID_SECRET = "amw_live_SEL831_receipt_id_secret55"
 TEST_ID_SECRET = "amw_live_SEL831_test_id_secret44"
 NOTE_RECEIPT_ID_SECRET = "amw_live_SEL831_note_receipt_id_secret33"
+# Credential-shaped string seed: environment.json redacts under the seed key
+# rule, but manifest.random_seed / reproduction.random_seed historically
+# copied the raw value (SEL-831 / AMW review on 2a60edf1).
+SEED_SECRET = "amw_live_shape_secret_abcdef123456"
+PUBLIC_INTEGER_SEED = 831042
 
 ALL_SECRETS = (
     API_KEY,
@@ -48,6 +53,7 @@ ALL_SECRETS = (
     RECEIPT_ID_SECRET,
     TEST_ID_SECRET,
     NOTE_RECEIPT_ID_SECRET,
+    SEED_SECRET,
 )
 
 
@@ -149,6 +155,7 @@ def test_no_evidence_bundle_file_contains_an_unredacted_secret(
             "run_id": "sel-831-probe",
             "api_key": API_KEY,
             "admin_token": CONFIG_TOKEN,
+            "seed": SEED_SECRET,
             "traffic_source": "ci_run",
         },
         trust_keys={
@@ -255,3 +262,72 @@ def test_no_evidence_bundle_file_contains_an_unredacted_secret(
     # Manifest paths must still name the files that exist on disk.
     integrity = verify_bundle_integrity(result.directory)
     assert integrity.ok, integrity.problems
+
+
+def test_string_seed_is_redacted_and_integer_seed_is_kept(
+    tmp_path: Path, secret_env: None
+) -> None:
+    """String seeds must not land in any written file; int seeds must.
+
+    ``environment.json`` already redacts under the ``seed`` key rule. The
+    gap was ``manifest.json`` / ``reproduction.random_seed`` copying
+    ``environment["seed"]`` raw (AMW FAIL on 2a60edf1).
+    """
+    document = _result_document(
+        observation="seed redaction probe",
+        event_detail="no credential in event",
+    )
+
+    string_target = tmp_path / "string-seed"
+    string_result = build_evidence_bundle(
+        string_target,
+        [document],
+        environment={
+            "run_id": "sel-831-seed-string",
+            "seed": SEED_SECRET,
+            "traffic_source": "ci_run",
+        },
+        secret_values=(SEED_SECRET,),
+        include_environment_secrets=True,
+        overwrite=True,
+    )
+    string_written = _bundle_bytes(string_result.directory)
+    assert string_written
+    for relative, payload in string_written.items():
+        text = payload.decode("utf-8", errors="replace")
+        assert SEED_SECRET not in relative, relative
+        assert SEED_SECRET not in text, relative
+
+    environment = json.loads(string_written["environment.json"])
+    assert environment["run"]["seed"].startswith("<redacted:")
+    assert environment["random_seed"].startswith("<redacted:")
+
+    manifest = json.loads(string_written["manifest.json"])
+    assert isinstance(manifest["random_seed"], str)
+    assert manifest["random_seed"].startswith("<redacted:")
+    assert isinstance(manifest["reproduction"]["random_seed"], str)
+    assert manifest["reproduction"]["random_seed"].startswith("<redacted:")
+    assert SEED_SECRET not in json.dumps(manifest)
+
+    int_target = tmp_path / "int-seed"
+    int_result = build_evidence_bundle(
+        int_target,
+        [document],
+        environment={
+            "run_id": "sel-831-seed-int",
+            "seed": PUBLIC_INTEGER_SEED,
+            "traffic_source": "ci_run",
+        },
+        random_seed=PUBLIC_INTEGER_SEED,
+        secret_values=(),
+        include_environment_secrets=False,
+        overwrite=True,
+    )
+    int_written = _bundle_bytes(int_result.directory)
+    int_manifest = json.loads(int_written["manifest.json"])
+    assert int_manifest["random_seed"] == PUBLIC_INTEGER_SEED
+    assert int_manifest["reproduction"]["random_seed"] == PUBLIC_INTEGER_SEED
+    int_environment = json.loads(int_written["environment.json"])
+    assert int_environment["random_seed"] == PUBLIC_INTEGER_SEED
+    assert int_environment["run"]["seed"] == PUBLIC_INTEGER_SEED
+    assert verify_bundle_integrity(int_result.directory).ok
