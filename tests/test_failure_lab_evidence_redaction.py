@@ -4,7 +4,8 @@ CodeQL flags ``path.write_bytes(payload)`` in ``failure_lab.evidence``
 (``py/clear-text-storage-sensitive-data``). The sink is generic; the question
 is whether any caller can pass an unredacted secret. This test plants
 credential-shaped values in every channel that feeds a ``write_bytes`` call
-and asserts none of them appear in any written file.
+— including receipt ids (filenames + manifest), notes, and scenario ids —
+and asserts none of them appear in any written file or path.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from failure_lab.evidence import build_evidence_bundle
+from failure_lab.evidence import build_evidence_bundle, verify_bundle_integrity
 
 
 # Credential-shaped values that ``redact()`` / ``redact_text()`` must mask.
@@ -29,6 +30,11 @@ RESULT_SECRET = "amw_dev_SEL831_result_observation_secret99"
 RECEIPT_SECRET = "amw_live_SEL831_receipt_payload_secret88"
 REPRO_SECRET = "amw_live_SEL831_repro_command_secret77"
 ENV_SECRET = "amw_live_SEL831_process_env_secret66"
+# Credential-shaped identifiers that historically bypassed document-tree
+# redact() by landing in filenames, notes, and scenario_ids (SEL-831).
+RECEIPT_ID_SECRET = "amw_live_SEL831_receipt_id_secret55"
+TEST_ID_SECRET = "amw_live_SEL831_test_id_secret44"
+NOTE_RECEIPT_ID_SECRET = "amw_live_SEL831_note_receipt_id_secret33"
 
 ALL_SECRETS = (
     API_KEY,
@@ -39,12 +45,20 @@ ALL_SECRETS = (
     RECEIPT_SECRET,
     REPRO_SECRET,
     ENV_SECRET,
+    RECEIPT_ID_SECRET,
+    TEST_ID_SECRET,
+    NOTE_RECEIPT_ID_SECRET,
 )
 
 
-def _result_document(*, observation: str, event_detail: str) -> dict:
+def _result_document(
+    *,
+    observation: str,
+    event_detail: str,
+    test_id: str = "T831",
+) -> dict:
     return {
-        "test_id": "T831",
+        "test_id": test_id,
         "title": "redaction coverage probe",
         "claim": "No written evidence-bundle file carries an unredacted secret.",
         "definition_version": "1",
@@ -99,6 +113,18 @@ def _bundle_bytes(directory: Path) -> dict[str, bytes]:
     }
 
 
+def _assert_no_raw_secrets(written: dict[str, bytes]) -> None:
+    leaks: list[str] = []
+    for relative, payload in written.items():
+        text = payload.decode("utf-8", errors="replace")
+        for secret in ALL_SECRETS:
+            if secret in relative:
+                leaks.append(f"path {relative!r}: raw secret of length {len(secret)}")
+            if secret in text:
+                leaks.append(f"{relative}: raw secret of length {len(secret)}")
+    assert not leaks, "unredacted secrets reached disk:\n" + "\n".join(leaks)
+
+
 @pytest.fixture
 def secret_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TRUST_SIGNING_PRIVATE_KEY_B64", ENV_SECRET)
@@ -113,6 +139,7 @@ def test_no_evidence_bundle_file_contains_an_unredacted_secret(
     document = _result_document(
         observation=f"invoke used {RESULT_SECRET} as the agent credential",
         event_detail=f"Authorization: {BEARER_TOKEN}",
+        test_id=TEST_ID_SECRET,
     )
 
     result = build_evidence_bundle(
@@ -137,23 +164,25 @@ def test_no_evidence_bundle_file_contains_an_unredacted_secret(
         },
         definitions=[
             {
-                "test_id": "T831",
+                "test_id": TEST_ID_SECRET,
                 "title": "redaction coverage probe",
                 "api_key": API_KEY,
                 "notes": f"definition must not keep {RESULT_SECRET}",
             }
         ],
         receipts={
-            "rcpt_sel831": {
-                "receipt_id": "rcpt_sel831",
+            RECEIPT_ID_SECRET: {
+                "receipt_id": RECEIPT_ID_SECRET,
                 "api_key": API_KEY,
                 "authorization": BEARER_TOKEN,
                 "payload": {"token": RECEIPT_SECRET},
-            }
+            },
+            # Non-mapping value forces a note that embeds the receipt id.
+            NOTE_RECEIPT_ID_SECRET: "not a mapping",
         },
         verification_results=[
             {
-                "receipt_id": "rcpt_sel831",
+                "receipt_id": RECEIPT_ID_SECRET,
                 "api_key": API_KEY,
                 "claims": {"SIGNATURE_VALID": True},
             }
@@ -192,13 +221,7 @@ def test_no_evidence_bundle_file_contains_an_unredacted_secret(
     assert not missing, f"expected bundle files missing: {sorted(missing)}"
     assert any(path.startswith("receipts/") for path in written)
 
-    leaks: list[str] = []
-    for relative, payload in written.items():
-        text = payload.decode("utf-8", errors="replace")
-        for secret in ALL_SECRETS:
-            if secret in text:
-                leaks.append(f"{relative}: raw secret of length {len(secret)}")
-    assert not leaks, "unredacted secrets reached disk:\n" + "\n".join(leaks)
+    _assert_no_raw_secrets(written)
 
     # Spot-check that redaction markers actually replaced credential fields
     # rather than the write path simply omitting the documents.
@@ -215,3 +238,20 @@ def test_no_evidence_bundle_file_contains_an_unredacted_secret(
     dumped = json.dumps(results)
     assert RESULT_SECRET not in dumped
     assert API_KEY not in dumped
+
+    manifest = json.loads(written["manifest.json"])
+    assert RECEIPT_ID_SECRET not in json.dumps(manifest)
+    assert TEST_ID_SECRET not in json.dumps(manifest)
+    assert NOTE_RECEIPT_ID_SECRET not in json.dumps(manifest)
+    assert all(
+        RECEIPT_ID_SECRET not in entry.get("path", "")
+        and NOTE_RECEIPT_ID_SECRET not in entry.get("path", "")
+        for entry in manifest.get("receipts", [])
+    )
+    assert all(
+        TEST_ID_SECRET not in scenario_id
+        for scenario_id in manifest["reproduction"]["scenario_ids"]
+    )
+    # Manifest paths must still name the files that exist on disk.
+    integrity = verify_bundle_integrity(result.directory)
+    assert integrity.ok, integrity.problems
