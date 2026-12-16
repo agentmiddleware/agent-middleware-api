@@ -30,7 +30,9 @@ def _legacy_owner_digest(raw_key: str) -> str:
 def _use_pepper(monkeypatch: pytest.MonkeyPatch, pepper: str = PEPPER) -> None:
     """Drive owner digests through the shared API_KEY_PEPPER setting."""
     settings = SimpleNamespace(API_KEY_PEPPER=pepper)
-    monkeypatch.setattr(agent_comms_module, "get_settings", lambda: settings, raising=False)
+    monkeypatch.setattr(
+        agent_comms_module, "get_settings", lambda: settings, raising=False
+    )
 
 
 def _walletless_auth(raw_key: str) -> AuthContext:
@@ -63,9 +65,7 @@ def test_legacy_sha256_owner_identity_still_matches(
         owner_key=_legacy_owner_digest(raw_key),
     )
     assert caller_owns_agent(agent, _walletless_auth(raw_key)) is True
-    assert (
-        caller_owns_agent(agent, _walletless_auth("amw_dev_different-key")) is False
-    )
+    assert caller_owns_agent(agent, _walletless_auth("amw_dev_different-key")) is False
 
 
 def test_empty_pepper_keeps_legacy_sha256_owner_identity(
@@ -104,6 +104,4 @@ def test_peppered_owner_identity_matches_itself(
         owner_key=identity,
     )
     assert caller_owns_agent(agent, _walletless_auth(raw_key)) is True
-    assert (
-        caller_owns_agent(agent, _walletless_auth("amw_dev_different-key")) is False
-    )
+    assert caller_owns_agent(agent, _walletless_auth("amw_dev_different-key")) is False
