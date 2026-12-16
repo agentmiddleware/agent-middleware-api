@@ -62,6 +62,49 @@ def _bootstrap_key(cli_value: str | None) -> str:
     )
 
 
+def _write_key_file(path: str, api_key: str) -> None:
+    """Write api_key to a new file created exclusively with mode 0600.
+
+    Uses O_CREAT|O_EXCL so we never overwrite an existing path. Callers must
+    treat the path as secret once written.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)  # force 0600 even if process umask is loose
+    except OSError:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(api_key)
+        handle.write("\n")
+
+
+def _print_human_summary(result: dict[str, Any], *, key_file: str | None) -> None:
+    """Print the human summary; keep the full api_key off non-TTY stdout.
+
+    Interactive terminals (isatty) keep the legacy one-shot print. Captured
+    stdout (CI, pipes, redirects) must not receive the secret unless the
+    operator opted in via --key-only / --json, or passed --key-file to write
+    it to a 0600 file instead.
+    """
+    print("Partner API key bootstrap OK")
+    print(f"  api_url:            {result['api_url']}")
+    print(f"  sponsor_wallet_id:  {result['sponsor_wallet_id']}")
+    print(f"  agent_wallet_id:    {result['agent_wallet_id']}")
+    print(f"  key_id:             {result['key_id']}")
+    print(f"  key_prefix:         {result['key_prefix']}")
+
+    api_key = result["api_key"]
+    if key_file:
+        _write_key_file(key_file, api_key)
+        print(f"  api_key (once):     written to {key_file} (mode 0600)")
+        return
+
+    # main() already refused non-TTY without --key-file; TTY path only.
+    print(f"  api_key (once):     {api_key}")
+
+
 def _post(client: httpx.Client, path: str, body: dict[str, Any]) -> dict[str, Any]:
     resp = client.post(path, json=body)
     if resp.status_code >= 400:
@@ -228,15 +271,42 @@ def main() -> int:
             "without the surrounding metadata landing wherever stdout goes."
         ),
     )
+    parser.add_argument(
+        "--key-file",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Write the minted api_key to PATH (created with mode 0600, "
+            "O_EXCL). Required for the human summary when stdout is not a "
+            "TTY; use --key-only or --json to emit the key on stdout instead."
+        ),
+    )
     args = parser.parse_args()
 
     if args.key_only and args.json:
         raise SystemExit("error: --key-only and --json are mutually exclusive")
+    if args.key_file and (args.key_only or args.json):
+        raise SystemExit(
+            "error: --key-file is only for the human summary path "
+            "(mutually exclusive with --key-only and --json)"
+        )
 
     if args.agent_wallet_id and not args.sponsor_wallet_id:
         raise SystemExit(
             "error: --agent-wallet-id resume requires --sponsor-wallet-id "
             "(for operator record-keeping)"
+        )
+
+    # Fail closed before minting: a non-TTY human summary has nowhere safe to
+    # put the one-shot api_key unless the operator opted in (--key-only /
+    # --json / --key-file). Refuse early so we do not create a key we cannot
+    # deliver.
+    human_summary = not args.key_only and not args.json
+    if human_summary and not args.key_file and not sys.stdout.isatty():
+        raise SystemExit(
+            "error: refusing to print api_key to non-TTY stdout "
+            "(would land in CI logs / captured output); "
+            "use --key-only, --json, or --key-file PATH"
         )
 
     result = provision(
@@ -256,20 +326,14 @@ def main() -> int:
     )
 
     if args.key_only:
+        # Explicit opt-in: operators piping into a secret store.
         print(result["api_key"])
     elif args.json:
-        # Machine-readable: JSON to stdout, all status to stderr.
+        # Explicit opt-in: machine-readable JSON to stdout, status on stderr.
         # Never print bootstrap_key. This lets `jq -r .api_key` work.
         print(json.dumps(result, indent=2))
     else:
-        # Human-readable summary to stdout (legacy behavior).
-        print("Partner API key bootstrap OK")
-        print(f"  api_url:            {result['api_url']}")
-        print(f"  sponsor_wallet_id:  {result['sponsor_wallet_id']}")
-        print(f"  agent_wallet_id:    {result['agent_wallet_id']}")
-        print(f"  key_id:             {result['key_id']}")
-        print(f"  key_prefix:         {result['key_prefix']}")
-        print(f"  api_key (once):     {result['api_key']}")
+        _print_human_summary(result, key_file=args.key_file)
     return 0
 
 

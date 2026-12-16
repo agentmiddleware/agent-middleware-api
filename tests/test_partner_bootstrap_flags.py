@@ -92,7 +92,7 @@ def test_bounds_default_to_absent(monkeypatch):
     assert "max_uses" not in posts["/v1/api-keys"]
 
 
-@pytest.mark.parametrize("mode", ["--key-only", "--json", None])
+@pytest.mark.parametrize("mode", ["--key-only", "--json", "human-tty"])
 def test_cli_output_modes_keep_status_and_bootstrap_key_out_of_stdout(
     monkeypatch, capsys, mode
 ):
@@ -107,8 +107,11 @@ def test_cli_output_modes_keep_status_and_bootstrap_key_out_of_stdout(
         "--agent-id",
         "synthetic-agent",
     ]
-    if mode:
+    if mode in {"--key-only", "--json"}:
         arguments.append(mode)
+    else:
+        # Human summary on a TTY still prints the one-shot key (interactive).
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(sys, "argv", arguments)
     assert bootstrap.main() == 0
     captured = capsys.readouterr()
