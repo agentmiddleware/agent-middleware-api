@@ -53,9 +53,7 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
             return
         self._parts.append(" ")
 
-    def handle_startendtag(
-        self, tag: str, attrs: list[tuple[str, str | None]]
-    ) -> None:
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self._skip_depth or tag in ("script", "style"):
             return
         self._parts.append(" ")
