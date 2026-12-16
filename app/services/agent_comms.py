@@ -13,7 +13,6 @@ machine-to-machine messaging with built-in routing and delivery confirmation.
 """
 
 import asyncio
-import hashlib
 import hmac
 import uuid
 import logging
@@ -23,9 +22,12 @@ from enum import Enum
 from typing import Any
 
 from ..core.auth import AuthContext
+from ..core.config import get_settings
 from ..core.durable_state import get_durable_state
 from ..core.runtime_mode import is_simulation, require_simulation
+from ..core.trust_mode import is_production_like_environment
 from .agent_comms_store import CommsMessageStore, compute_payload_hash
+from .api_key_service import hash_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -122,10 +124,100 @@ class RegisteredAgent:
 
 _OWNER_WALLET_PREFIX = "wallet:"
 _DIGEST_PREFIX = "sha256:"
+# Keyed owner digests (HMAC-SHA256 under API_KEY_PEPPER). Distinct from the
+# legacy unpeppered ``sha256:`` form so dual-read can accept both without a
+# rewrite migration. Domain-separated so the digest is not interchangeable
+# with ``hash_api_key`` rows in the API-key table.
+_HMAC_DIGEST_PREFIX = "hmac-sha256:"
+_OWNER_DIGEST_DOMAIN = "agent-comms.owner-identity.v1|"
+# Minimum UTF-8 length after strip for a pepper that counts as "set" for
+# owner digests. Shorter non-empty values are rejected rather than treated
+# as a weak key.
+_MIN_OWNER_PEPPER_LEN = 32
+
+
+class OwnerDigestPepperError(RuntimeError):
+    """Raised when wallet-less owner digests cannot be minted safely."""
+
+
+def _owner_pepper() -> bytes | None:
+    """Pepper for owner digests, or None when unset.
+
+    Whitespace-only is treated as unset (same as empty). A non-empty value
+    shorter than ``_MIN_OWNER_PEPPER_LEN`` is rejected. This does not change
+    ``api_key_service`` hashing; it only gates the owner-identity path.
+    """
+    raw = get_settings().API_KEY_PEPPER
+    secret = raw.get_secret_value() if hasattr(raw, "get_secret_value") else raw
+    secret = str(secret or "").strip()
+    if not secret:
+        return None
+    encoded = secret.encode("utf-8")
+    if len(encoded) < _MIN_OWNER_PEPPER_LEN:
+        raise OwnerDigestPepperError(
+            "API_KEY_PEPPER must be at least "
+            f"{_MIN_OWNER_PEPPER_LEN} bytes after strip for owner digests"
+        )
+    return encoded
+
+
+def _legacy_digest(secret: str) -> str:
+    """Unpeppered SHA-256 owner/agent digest (pre-SEL-829 form).
+
+    Routes through ``hash_api_key`` with an empty pepper so the digest bytes
+    match the historical ``sha256:`` form and hashing stays in the shared
+    helper (avoids a new CodeQL call site here).
+    """
+    return _DIGEST_PREFIX + hash_api_key(secret, pepper=b"")
+
+
+def _keyed_digest(secret: str, pepper: bytes) -> str:
+    """Peppered, domain-separated digest for new owner identities.
+
+    Reuses ``hash_api_key`` (HMAC-SHA256 under ``API_KEY_PEPPER``) so the
+    keyed path matches the established API-key digest helper. The domain
+    prefix keeps owner digests from colliding with key-table hashes.
+    """
+    return _HMAC_DIGEST_PREFIX + hash_api_key(
+        _OWNER_DIGEST_DOMAIN + secret, pepper=pepper
+    )
 
 
 def _digest(secret: str) -> str:
-    return _DIGEST_PREFIX + hashlib.sha256(secret.encode()).hexdigest()
+    """Digest for new writes.
+
+    When a strong ``API_KEY_PEPPER`` is set this is a keyed HMAC. Empty pepper
+    keeps the legacy unpeppered ``sha256:`` form in local/dev/test. In a
+    production-like environment an empty/unset pepper fails closed instead of
+    writing the weak digest (alert #22).
+    """
+    pepper = _owner_pepper()
+    if pepper:
+        return _keyed_digest(secret, pepper)
+    if is_production_like_environment(get_settings().ENVIRONMENT):
+        raise OwnerDigestPepperError(
+            "API_KEY_PEPPER is required in production-like environments "
+            "for wallet-less owner identities"
+        )
+    return _legacy_digest(secret)
+
+
+def _digest_candidates(secret: str) -> list[str]:
+    """All digests that could match a stored identity for ``secret``.
+
+    Peppered first when configured, then the legacy unpeppered digest so
+    owner identities written before the pepper was set keep matching.
+    """
+    candidates: list[str] = []
+    pepper = _owner_pepper()
+    if pepper:
+        candidates.append(_keyed_digest(secret, pepper))
+    candidates.append(_legacy_digest(secret))
+    return candidates
+
+
+def _is_digested_credential(value: str) -> bool:
+    return value.startswith((_DIGEST_PREFIX, _HMAC_DIGEST_PREFIX))
 
 
 def owner_identity(auth: AuthContext) -> str:
@@ -143,14 +235,27 @@ def caller_owns_agent(agent: RegisteredAgent, auth: AuthContext) -> bool:
     ``AgentRegistry._scrub_plaintext_credentials``), so an API-key caller also
     matches on the digest of its own key. A JWT caller never does: its
     ``raw_key`` is not the credential that registered the agent.
+
+    When a pepper is configured, both the keyed digest and the legacy
+    ``sha256:`` digest are accepted so existing stored owner identities keep
+    matching without a rewrite migration.
     """
     if not agent.owner_key:
         return False
     candidates = [owner_identity(auth)]
     if auth.source != "jwt":
-        candidates.append(_digest(auth.raw_key))
+        candidates.extend(_digest_candidates(auth.raw_key))
     stored = agent.owner_key.encode()
-    return any(hmac.compare_digest(stored, c.encode()) for c in candidates)
+    # Deduplicate while preserving order so compare_digest runs once per form.
+    seen: set[bytes] = set()
+    for candidate in candidates:
+        encoded = candidate.encode()
+        if encoded in seen:
+            continue
+        seen.add(encoded)
+        if hmac.compare_digest(stored, encoded):
+            return True
+    return False
 
 
 def _parse_dt(value: Any) -> datetime | None:
@@ -194,11 +299,11 @@ class AgentRegistry:
         """
         changed = False
         if agent.owner_key and not agent.owner_key.startswith(
-            (_OWNER_WALLET_PREFIX, _DIGEST_PREFIX)
+            (_OWNER_WALLET_PREFIX, _DIGEST_PREFIX, _HMAC_DIGEST_PREFIX)
         ):
             agent.owner_key = _digest(agent.owner_key)
             changed = True
-        if agent.api_key and not agent.api_key.startswith(_DIGEST_PREFIX):
+        if agent.api_key and not _is_digested_credential(agent.api_key):
             agent.api_key = _digest(agent.api_key)
             changed = True
         return changed

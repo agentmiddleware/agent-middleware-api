@@ -1116,6 +1116,7 @@ async def test_boot_guardrail_needs_redis_with_flag_on() -> None:
         redis_url="redis://redis.internal:6379/0",
         public_url="https://api.example.com",
         database_url="postgresql+asyncpg://db.example/app",
+        api_key_pepper="test-demo-tenant-api-key-pepper-32b!!",
     )
 
 
