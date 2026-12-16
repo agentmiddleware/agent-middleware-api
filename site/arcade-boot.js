@@ -33,6 +33,24 @@
   var styleHref = launcher.getAttribute("data-arcade-style");
   if (!scriptSrc || !styleHref) return;
 
+  // data-arcade-* is authored in static HTML, but CodeQL (and defense in
+  // depth) still treat attribute reads as a DOM source. Resolve against this
+  // origin and refuse anything that would leave it before assigning href/src.
+  function sameOriginAsset(value) {
+    try {
+      var url = new URL(value, window.location.origin);
+      if (
+        (url.protocol !== "http:" && url.protocol !== "https:") ||
+        url.origin !== window.location.origin
+      ) {
+        return null;
+      }
+      return url.href;
+    } catch (error) {
+      return null;
+    }
+  }
+
   // Same reveal arcade.js performs, moved here so it happens on every visit
   // without the room itself being downloaded.
   launcher.hidden = false;
@@ -46,15 +64,27 @@
   function load() {
     if (window.__amwArcade) return Promise.resolve(window.__amwArcade);
     if (loading) return loading;
+    var safeStyle = sameOriginAsset(styleHref);
+    var safeScript = sameOriginAsset(scriptSrc);
+    if (!safeStyle || !safeScript) {
+      if (typeof console !== "undefined" && console.warn) {
+        console.warn(
+          "arcade-boot: refused non-same-origin arcade asset",
+          styleHref,
+          scriptSrc,
+        );
+      }
+      return Promise.reject(new Error("arcade asset not same-origin"));
+    }
     launcher.setAttribute("aria-busy", "true");
     loading = new Promise(function (resolve, reject) {
       var link = doc.createElement("link");
       link.rel = "stylesheet";
-      link.href = styleHref;
+      link.href = safeStyle;
       doc.head.appendChild(link);
 
       var script = doc.createElement("script");
-      script.src = scriptSrc;
+      script.src = safeScript;
       script.async = true;
       script.onload = function () {
         launcher.removeAttribute("aria-busy");
