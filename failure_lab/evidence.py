@@ -943,6 +943,10 @@ def build_evidence_bundle(
     written: list[Path] = []
 
     def write_bytes(relative: str, payload: bytes) -> None:
+        # Callers must pass already-redacted payloads. Applying redact_text to
+        # raw JSON bytes here would rewrite ``"Authorization": "Bearer …"``
+        # into non-JSON (SEL-831). Structured redact()/redact_text() before
+        # serialization is the sanitizer; the leak scan is the backstop.
         path = staging / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
@@ -1173,7 +1177,11 @@ def build_evidence_bundle(
                 ),
             },
             "reproduction": {
-                "command": report_environment["reproduction_command"],
+                # The command is free text from the caller and historically
+                # bypassed the document-tree redact() applied to every other
+                # write_bytes payload (SEL-831). Shape-redact it here; the
+                # whole manifest is redacted again just below.
+                "command": redact_text(str(report_environment["reproduction_command"])),
                 "test_definition_version": TEST_DEFINITION_VERSION,
                 "scenario_ids": [str(d.get("test_id", "")) for d in documents],
                 "random_seed": random_seed
@@ -1189,8 +1197,11 @@ def build_evidence_bundle(
                 ),
             },
             "files": file_entries,
-            "notes": notes,
+            "notes": [redact_text(str(note)) for note in notes],
         }
+        # Redact the whole index before any bytes hit disk, then keep the
+        # same object for BundleResult so manifest_sha256 matches the file.
+        manifest = redact(manifest)
         write_bytes(MANIFEST_NAME, _json_bytes(manifest))
 
         leaks = find_leaked_secrets(
