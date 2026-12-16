@@ -339,6 +339,7 @@ in committed defaults.
 | `ALLOW_LEGACY_UNPERMITTED_MCP` | `false` | Shipped default; keep it |
 | `TRUST_SIGNING_PRIVATE_KEY_B64` | strict base64 of exactly 32 raw bytes | Required when trust mode is on in prod-like; PEM, hex, 64-byte concatenations, and double-encoded base64 are invalid |
 | `TRUST_SIGNING_KEY_ID` | unique customer/environment key id | Must match the non-secret customer manifest; never bind a reused id to new material |
+| `API_KEY_PEPPER` | ≥32 UTF-8 bytes after strip | **Required in production.** Server-side secret for HMAC-SHA256 digests of API keys and wallet-less agent-comms owner identities. Whitespace-only counts as unset. Empty or short values refuse to boot in production-like environments (and owner-identity minting fails closed). Generate once per environment (`python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`); changing it invalidates digests stored under the old value. Never commit a real pepper. |
 | `STATE_BACKEND` | `postgres` | Use linked Postgres; avoid silent memory fallback |
 | `DATABASE_URL` | from Railway Postgres plugin | App normalizes `postgresql://` ↔ `postgresql+asyncpg://` |
 | `REDIS_URL` | from the customer's private Railway Redis service | Unique per customer; do not expose Redis publicly |

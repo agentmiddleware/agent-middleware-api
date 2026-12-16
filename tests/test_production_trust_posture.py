@@ -51,6 +51,8 @@ _PROD_TRUST_ENV = {
     # validate_trust_mode_config refuses SQLite here: SQLAlchemy silently drops
     # SELECT ... FOR UPDATE on SQLite, which the money and permit paths rely on.
     "DATABASE_URL": "postgresql+asyncpg://user:pw@db.internal:5432/trust",
+    # Required in production-like boots for keyed API-key / owner digests.
+    "API_KEY_PEPPER": "test-production-trust-api-key-pepper-32!",
 }
 
 
@@ -128,6 +130,11 @@ async def client():
 @pytest.mark.production_trust
 def test_production_trust_flags_are_strict(production_trust_flags):
     cfg = production_trust_flags
+    pepper = (
+        cfg.API_KEY_PEPPER.get_secret_value()
+        if hasattr(cfg.API_KEY_PEPPER, "get_secret_value")
+        else str(cfg.API_KEY_PEPPER or "")
+    )
     validate_trust_mode_config(
         environment=cfg.ENVIRONMENT,
         trust_mode_enabled=cfg.TRUST_MODE_ENABLED,
@@ -137,6 +144,7 @@ def test_production_trust_flags_are_strict(production_trust_flags):
         webauthn_allow_mock=cfg.WEBAUTHN_ALLOW_MOCK,
         enable_proof_surfaces=cfg.ENABLE_PROOF_SURFACES,
         database_url=cfg.DATABASE_URL,
+        api_key_pepper=pepper,
     )
     assert (
         describe_permissive_trust_mode(

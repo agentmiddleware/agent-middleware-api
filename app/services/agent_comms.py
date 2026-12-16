@@ -25,6 +25,7 @@ from ..core.auth import AuthContext
 from ..core.config import get_settings
 from ..core.durable_state import get_durable_state
 from ..core.runtime_mode import is_simulation, require_simulation
+from ..core.trust_mode import is_production_like_environment
 from .agent_comms_store import CommsMessageStore, compute_payload_hash
 from .api_key_service import hash_api_key
 
@@ -129,15 +130,35 @@ _DIGEST_PREFIX = "sha256:"
 # with ``hash_api_key`` rows in the API-key table.
 _HMAC_DIGEST_PREFIX = "hmac-sha256:"
 _OWNER_DIGEST_DOMAIN = "agent-comms.owner-identity.v1|"
+# Minimum UTF-8 length after strip for a pepper that counts as "set" for
+# owner digests. Shorter non-empty values are rejected rather than treated
+# as a weak key.
+_MIN_OWNER_PEPPER_LEN = 32
+
+
+class OwnerDigestPepperError(RuntimeError):
+    """Raised when wallet-less owner digests cannot be minted safely."""
 
 
 def _owner_pepper() -> bytes | None:
-    """Same ``API_KEY_PEPPER`` as api_key_service; empty means legacy digests."""
+    """Pepper for owner digests, or None when unset.
+
+    Whitespace-only is treated as unset (same as empty). A non-empty value
+    shorter than ``_MIN_OWNER_PEPPER_LEN`` is rejected. This does not change
+    ``api_key_service`` hashing; it only gates the owner-identity path.
+    """
     raw = get_settings().API_KEY_PEPPER
     secret = raw.get_secret_value() if hasattr(raw, "get_secret_value") else raw
+    secret = str(secret or "").strip()
     if not secret:
         return None
-    return str(secret).encode("utf-8")
+    encoded = secret.encode("utf-8")
+    if len(encoded) < _MIN_OWNER_PEPPER_LEN:
+        raise OwnerDigestPepperError(
+            "API_KEY_PEPPER must be at least "
+            f"{_MIN_OWNER_PEPPER_LEN} bytes after strip for owner digests"
+        )
+    return encoded
 
 
 def _legacy_digest(secret: str) -> str:
@@ -165,12 +186,19 @@ def _keyed_digest(secret: str, pepper: bytes) -> str:
 def _digest(secret: str) -> str:
     """Digest for new writes.
 
-    When ``API_KEY_PEPPER`` is set this is a keyed HMAC; otherwise the legacy
-    unpeppered ``sha256:`` form so empty-pepper local/dev stays unchanged.
+    When a strong ``API_KEY_PEPPER`` is set this is a keyed HMAC. Empty pepper
+    keeps the legacy unpeppered ``sha256:`` form in local/dev/test. In a
+    production-like environment an empty/unset pepper fails closed instead of
+    writing the weak digest (alert #22).
     """
     pepper = _owner_pepper()
     if pepper:
         return _keyed_digest(secret, pepper)
+    if is_production_like_environment(get_settings().ENVIRONMENT):
+        raise OwnerDigestPepperError(
+            "API_KEY_PEPPER is required in production-like environments "
+            "for wallet-less owner identities"
+        )
     return _legacy_digest(secret)
 
 
