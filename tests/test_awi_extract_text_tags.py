@@ -2,7 +2,8 @@
 
 CodeQL py/bad-tag-filter (alert #6): naive ``</script>`` / ``</style>``
 regexes miss ``</script >``, whitespace-bearing end tags, and mixed case,
-so script/style content can leak into extracted text.
+so script/style content can leak into extracted text. Self-closing
+``<script/>`` / ``<style/>`` must also enter skip mode (AMW review).
 """
 
 from __future__ import annotations
@@ -16,45 +17,27 @@ def _text(html: str) -> str:
 
 def test_strips_script_with_space_before_end_tag_gt() -> None:
     html = "<p>visible</p><script>alert('xss')</script ><p>after</p>"
-    out = _text(html)
-    assert "alert" not in out
-    assert "xss" not in out
-    assert "visible" in out
-    assert "after" in out
+    assert _text(html) == "visible after"
 
 
 def test_strips_script_with_tab_and_attrs_in_end_tag() -> None:
     html = "<div>keep</div><script>LEAK_SCRIPT</script\t foo><span>ok</span>"
-    out = _text(html)
-    assert "LEAK_SCRIPT" not in out
-    assert "keep" in out
-    assert "ok" in out
+    assert _text(html) == "keep ok"
 
 
 def test_strips_uppercase_and_mixed_case_script() -> None:
     html = "<p>hi</p><SCRIPT>LEAK_UPPER</SCRIPT><p>mid</p><Script>LEAK_MIXED</sCrIpT>"
-    out = _text(html)
-    assert "LEAK_UPPER" not in out
-    assert "LEAK_MIXED" not in out
-    assert "hi" in out
-    assert "mid" in out
+    assert _text(html) == "hi mid"
 
 
 def test_strips_style_with_space_before_end_tag_gt() -> None:
     html = "<p>body</p><style>.x{color:red}</style ><p>tail</p>"
-    out = _text(html)
-    assert "color" not in out
-    assert ".x" not in out
-    assert "body" in out
-    assert "tail" in out
+    assert _text(html) == "body tail"
 
 
 def test_strips_style_with_tab_and_mixed_case() -> None:
     html = "<em>e</em><STYLE>LEAK_STYLE</style\t bar><b>bold</b>"
-    out = _text(html)
-    assert "LEAK_STYLE" not in out
-    assert "e" in out
-    assert "bold" in out
+    assert _text(html) == "e bold"
 
 
 def test_normal_html_regression_preserves_readable_text() -> None:
@@ -64,10 +47,21 @@ def test_normal_html_regression_preserves_readable_text() -> None:
         "<style>body{margin:0}</style>"
         "</head><body><h1>Hello</h1><p>World</p></body></html>"
     )
-    out = _text(html)
-    assert "var x" not in out
-    assert "margin" not in out
-    assert "Hello" in out
-    assert "World" in out
-    # Title is readable text content; keep whatever the extractor already did.
-    assert "T" in out or "Hello" in out
+    assert _text(html) == "T Hello World"
+
+
+def test_self_closing_script_suppresses_until_end_tag() -> None:
+    # Reviewer repro: trailing slash is not a true close; content until the
+    # matching </script> must not appear (same as main's regex span).
+    html = "before<script/>LEAK<script>x</script>after"
+    assert _text(html) == "beforeafter"
+
+
+def test_self_closing_style_suppresses_until_end_tag() -> None:
+    html = "before<style/>LEAK<style>y</style>after"
+    assert _text(html) == "beforeafter"
+
+
+def test_self_closing_uppercase_script_and_style() -> None:
+    assert _text("before<SCRIPT/>LEAK_G<script>x</script>after") == "beforeafter"
+    assert _text("before<STYLE/>LEAK_H<style>y</style>after") == "beforeafter"

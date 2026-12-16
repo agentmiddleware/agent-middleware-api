@@ -35,8 +35,8 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self._skip_depth:
-            if tag == self._skip_tag:
-                self._skip_depth += 1
+            # Script/style are CDATA in HTML; nested starts while skipping are
+            # ignored so a later matching end tag still closes the region.
             return
         if tag in ("script", "style"):
             self._skip_tag = tag
@@ -47,14 +47,20 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if self._skip_depth:
             if tag == self._skip_tag:
-                self._skip_depth -= 1
-                if self._skip_depth == 0:
-                    self._skip_tag = None
+                self._skip_depth = 0
+                self._skip_tag = None
             return
         self._parts.append(" ")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if self._skip_depth or tag in ("script", "style"):
+        # A trailing slash does not self-close script/style in HTML; treat like
+        # a start tag so following content is suppressed until the real end tag
+        # (matches main's ``<script[^>]*>.*?</script>`` span for this shape).
+        if self._skip_depth:
+            return
+        if tag in ("script", "style"):
+            self._skip_tag = tag
+            self._skip_depth = 1
             return
         self._parts.append(" ")
 
