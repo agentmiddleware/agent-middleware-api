@@ -61,7 +61,7 @@ $ curl https://api-service-production-433c.up.railway.app/.well-known/agent.json
 }
 ```
 
-The advertised doc links (`/docs/partner-api-key-bootstrap.md`, `/WEDGE.md`, `/SECURITY_LIMITATIONS.md`) all resolve `200`. Two drifts found here are written up as [P2-A](#p2-a--canonical_api-disagrees-between-the-two-manifests) (canonical_api disagreement) and [P2-B](#p2-b--v1discover-reports-mcp_tools---while-mcptoolsjson-advertises-partnerecho).
+The advertised doc links (`/docs/partner-api-key-bootstrap.md`, `/WEDGE.md`, `/SECURITY_LIMITATIONS.md`) all resolve `200`. Two drifts found here are written up as [P2-A](#p2-a--canonical_api-disagrees-between-the-two-manifests) (canonical_api disagreement) and [P2-B](#p2-b--v1discover-reports-mcp_tools--while-mcptoolsjson-advertises-partnerecho).
 
 ### Stage 2 — Runtime truth ✅ matches manifest claims
 
