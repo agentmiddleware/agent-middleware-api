@@ -1,0 +1,122 @@
+"""Tests for the Phase 0 permit decision log (evidence roadmap §Phase 0.1)."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.evidence.decision_log import (
+    ChargeState,
+    Decision,
+    InMemoryDecisionLog,
+    JsonlDecisionLog,
+    PermitDecisionRecord,
+    RetryDirective,
+    rollup_decisions,
+)
+
+
+def _record(**overrides) -> PermitDecisionRecord:
+    base = dict(
+        permit_id="permit-1",
+        tool="stripe.charge",
+        request_key_hash="sha256:abc",
+        decision=Decision.ALLOW,
+        reason_code="permit.allowed",
+        charge_state=ChargeState.CHARGED,
+        retry=RetryDirective.SAME_KEY,
+        spend_before="0",
+        spend_after="1",
+        permit_expiry="2026-12-25T00:00:00+00:00",
+        payload_hash="sha256:payload",
+        trace_id="trace-1",
+        timestamp="2026-12-14T00:00:00+00:00",
+    )
+    base.update(overrides)
+    return PermitDecisionRecord(**base)
+
+
+def test_rollup_counts_by_decision_and_reason_code():
+    log = InMemoryDecisionLog()
+    log.append(_record())
+    log.append(
+        _record(
+            decision=Decision.DENY,
+            reason_code="permit.expired",
+            charge_state=ChargeState.NOT_CHARGED,
+            retry=RetryDirective.NEVER,
+        )
+    )
+    log.append(
+        _record(
+            decision=Decision.DENY,
+            reason_code="permit.expired",
+            charge_state=ChargeState.NOT_CHARGED,
+            retry=RetryDirective.NEVER,
+            replayed=True,
+        )
+    )
+    rollup = rollup_decisions(log.records())
+    assert rollup["total"] == 3
+    assert rollup["by_decision"] == {"allow": 1, "deny": 2}
+    assert rollup["by_reason_code"] == {"permit.allowed": 1, "permit.expired": 2}
+    assert rollup["by_charge_state"] == {"charged": 1, "not_charged": 2}
+    assert rollup["replays"] == 1
+
+
+def test_delivery_uncertain_is_distinguishable_from_retryable_denials():
+    uncertain = _record(
+        decision=Decision.FAIL_CLOSED,
+        reason_code="outcome.delivery_uncertain",
+        charge_state=ChargeState.CHARGE_RETAINED,
+        retry=RetryDirective.NEVER,
+    )
+    retryable = _record(
+        decision=Decision.DENY,
+        reason_code="idem.in_progress",
+        charge_state=ChargeState.NOT_CHARGED,
+        retry=RetryDirective.SAME_KEY,
+    )
+    # Same broad family (a non-allow outcome), opposite handling — and the
+    # fields alone carry the difference, no transport code involved.
+    assert uncertain.is_delivery_uncertain is True
+    assert retryable.is_delivery_uncertain is False
+    assert uncertain.retry is RetryDirective.NEVER
+    assert retryable.retry is RetryDirective.SAME_KEY
+    assert uncertain.charge_state is ChargeState.CHARGE_RETAINED
+    assert retryable.charge_state is ChargeState.NOT_CHARGED
+    rollup = rollup_decisions([uncertain, retryable])
+    assert rollup["delivery_uncertain"] == 1
+
+
+def test_delivery_uncertain_rejects_retryable_semantics():
+    with pytest.raises(ValueError, match="delivery_uncertain"):
+        _record(
+            decision=Decision.FAIL_CLOSED,
+            reason_code="outcome.delivery_uncertain",
+            charge_state=ChargeState.CHARGED,
+            retry=RetryDirective.SAME_KEY,
+        )
+
+
+def test_reason_code_must_be_namespaced():
+    with pytest.raises(ValueError, match="namespaced"):
+        _record(reason_code="permit_expired")
+
+
+def test_jsonl_round_trip(tmp_path):
+    path = tmp_path / "decisions.jsonl"
+    log = JsonlDecisionLog(path)
+    log.append(_record())
+    log.append(
+        _record(
+            decision=Decision.FAIL_CLOSED,
+            reason_code="outcome.delivery_uncertain",
+            charge_state=ChargeState.CHARGE_RETAINED,
+            retry=RetryDirective.NEVER,
+        )
+    )
+    loaded = JsonlDecisionLog(path).records()
+    assert len(loaded) == 2
+    assert loaded[0].reason_code == "permit.allowed"
+    assert loaded[1].is_delivery_uncertain is True
+    assert loaded[1].trace_id == "trace-1"
