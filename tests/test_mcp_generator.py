@@ -575,7 +575,7 @@ class TestMcpInvokeRoute:
         assert response.status_code == 200
         payload = response.json()
         assert payload["error"]["code"] == -32001
-        assert payload["error"]["message"] == "Tool not found: missing-jsonrpc-tool"
+        assert payload["error"]["message"] == "Tool not found"
 
     @pytest.mark.anyio
     async def test_messages_tools_list_requires_api_key_header(self):
@@ -806,7 +806,8 @@ class TestMcpInvokeRoute:
             assert response.status_code == 200
             payload = response.json()
             assert payload["error"]["code"] == -32603
-            assert "boom" in payload["error"]["message"]
+            assert payload["error"]["message"] == "tool_execution_failed"
+            assert "boom" not in response.text
             assert ledger_resp.status_code == 200
             tool_entries = [
                 entry
@@ -879,7 +880,9 @@ class TestMcpInvokeRoute:
             assert response.status_code == 200
             payload = response.json()
             assert payload["error"]["code"] == -32603
-            assert "insufficient_funds" in payload["error"]["message"]
+            # Tool-raised text is not a gateway contract string (SEL-832).
+            assert payload["error"]["message"] == "tool_execution_failed"
+            assert "insufficient_funds" not in response.text
             assert ledger_resp.status_code == 200
             tool_entries = [
                 entry
@@ -942,7 +945,8 @@ class TestMcpInvokeRoute:
             assert response.status_code == 200
             payload = response.json()
             assert payload["isError"] is True
-            assert "insufficient_funds" in payload["content"][0]["text"]
+            assert payload["content"][0]["text"] == "Error: tool_execution_failed"
+            assert "insufficient_funds" not in response.text
         finally:
             registry.unregister_local("http-value-error-echo")
 
