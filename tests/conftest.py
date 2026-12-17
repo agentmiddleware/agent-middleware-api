@@ -96,6 +96,7 @@ DORMANT_SURFACE_TEST_MODULES = frozenset(
         "test_velocity_monitor",
         "test_wallet_ledger_integrity",
         "test_wallet_status_enforcement",
+        "test_webhook_hardening",
         "test_x402",
     }
 )
@@ -148,6 +149,12 @@ os.environ.setdefault("ENABLE_PROOF_SURFACES", "false")
 # Tests authenticate with X-API-Key: test-key (see RateLimitMiddleware, which
 # also special-cases this value to bypass rate limiting).
 os.environ.setdefault("VALID_API_KEYS", "test-key")
+# Webhook signature verification fails closed when no secret is configured
+# (an empty secret would accept HMACs computed with an empty key). The suite
+# mocks construct_event at the Stripe seam, so give it a configured test
+# secret; the fail-closed path itself is covered by tests that monkeypatch
+# the setting back to "" (see test_webhook_hardening.py).
+os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "whsec_test_secret")
 # Production now defaults to strict trust mode (TRUST_MODE_ENABLED=true,
 # ALLOW_LEGACY_UNPERMITTED_MCP=false). Many tests predate that flip and
 # exercise MCP paths without supplying permits; opt the test suite back into
