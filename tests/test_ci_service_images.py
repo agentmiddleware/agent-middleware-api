@@ -47,10 +47,13 @@ def _postgres_image_refs(workflow: dict) -> list[tuple[str, str]]:
 
 
 def _is_allowed_mirror(image: str) -> bool:
-    if image.startswith("docker.io/") or image.startswith("registry-1.docker.io/"):
+    # Image refs are ``[registry/]name:tag``. Bare names (no slash) resolve
+    # to Docker Hub; reject known Hub registry hosts by exact hostname match.
+    name = image.split(":", 1)[0]
+    if "/" not in name:
         return False
-    # Bare ``postgres:...`` resolves to Docker Hub.
-    if "/" not in image.split(":", 1)[0]:
+    host, _, _remainder = name.partition("/")
+    if host in {"docker.io", "registry-1.docker.io", "index.docker.io"}:
         return False
     return image.startswith(ALLOWED_REGISTRY_PREFIXES)
 
