@@ -65,3 +65,25 @@ def test_self_closing_style_suppresses_until_end_tag() -> None:
 def test_self_closing_uppercase_script_and_style() -> None:
     assert _text("before<SCRIPT/>LEAK_G<script>x</script>after") == "beforeafter"
     assert _text("before<STYLE/>LEAK_H<style>y</style>after") == "beforeafter"
+
+
+def test_self_closing_script_cdata_keeps_literal_style_markup() -> None:
+    # Without CDATA mode, "<style>" inside <script/>... is parsed as a real
+    # tag and can swallow </script>, dropping trailing text.
+    html = 'before<script/>const x="<style>";</script><p>after</p>'
+    assert _text(html) == "before after"
+
+
+def test_self_closing_script_with_space_before_slash_cdata() -> None:
+    html = 'before<script />const x="<style>";</script><p>after</p>'
+    assert _text(html) == "before after"
+
+
+def test_self_closing_style_cdata_keeps_literal_script_markup() -> None:
+    html = 'before<style/>p::after{content:"<script>"}</style><p>after</p>'
+    assert _text(html) == "before after"
+
+
+def test_self_closing_style_cdata_keeps_angle_bracket_text() -> None:
+    html = "before<style/>a<b</style><p>after</p>"
+    assert _text(html) == "before after"

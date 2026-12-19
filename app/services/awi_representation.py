@@ -61,6 +61,10 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
         if tag in ("script", "style"):
             self._skip_tag = tag
             self._skip_depth = 1
+            # startendtag does not enter raw-text mode by itself; without
+            # CDATA, markup like "<style>" or "a<b" inside the region is
+            # parsed as real tags and can swallow the matching end tag.
+            self.set_cdata_mode(tag)
             return
         self._parts.append(" ")
 
