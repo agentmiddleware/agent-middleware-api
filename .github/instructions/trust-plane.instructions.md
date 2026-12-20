@@ -43,8 +43,11 @@ behavior. Prefer vertical slices with negative-path tests in the same PR.
 
 - Replay of the same key returns the original outcome; never a second dispatch
   or second debit for an accepted key.
-- Ambiguous post-dispatch outcomes become receipted `delivery_uncertain` —
-  **never** automatic redispatch. Reconciliation is external and authoritative.
+- Ambiguous post-dispatch outcomes that successfully finalize or reconcile
+  become receipted `delivery_uncertain` — **never** automatic redispatch.
+  If receipt writing itself fails after dispatch, fail closed into manual
+  review rather than claiming a receipt or redispatching. Reconciliation is
+  external and authoritative.
 - Local governed tools fail closed into manual review; they have no dispatch
   state machine. Upstream MCP tools use the dispatch attempt / reconciliation
   services.
@@ -63,9 +66,11 @@ expired/revoked credentials, over-budget, no double-charge, ambiguous-outcome
 no-redispatch, and webhook replay safety. Run and paste evidence:
 
 ```bash
-.venv/bin/pytest tests/test_permits.py tests/test_receipts.py tests/test_idempotency.py tests/test_mcp_trust.py -q --tb=short
-# For broader trust-plane PRs:
+# Required for every trust-plane PR (paste output under Verification):
 make trust-release-gate
+
+# Additional focused proofs (not a substitute for the gate):
+.venv/bin/pytest tests/test_permits.py tests/test_receipts.py tests/test_idempotency.py tests/test_mcp_trust.py -q --tb=short
 ```
 
 ## Hard no

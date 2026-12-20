@@ -87,8 +87,9 @@ tests (invalid input, unauthorized access, cross-tenant denial):
 - tenants / auth / keys / secrets
 - CI/CD, deployment, migrations
 
-For trust-plane PRs, prefer `make trust-release-gate` (or the focused trust
-proofs in `docs/PROOF_MATRIX.md`) and paste relevant output under Verification.
+For every trust-plane PR, run `make trust-release-gate` and paste its output
+under Verification. Focused proofs from `docs/PROOF_MATRIX.md` are additional
+checks, not substitutes for the release gate.
 
 Path-specific guidance lives in
 `.github/instructions/trust-plane.instructions.md`.
