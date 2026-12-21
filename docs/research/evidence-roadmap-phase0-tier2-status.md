@@ -16,6 +16,8 @@ claim.
 | Phase 0.3 — Provider-truth reconciliation | **Not in this slice.** Tier 1 remains unbuilt; Tier 2's compromised-receiver case depends on it (see roadmap §2.2). |
 | Phase 1A — Permits battery | **Not run.** The decision log is its instrumentation prerequisite, nothing more. |
 
+Verifier presence semantics (fix round 1, Bugbot Medium on PR #877): `receiver_statement_presence` is `present` whenever a receiver statement exists — including when its signature is missing, in which case the receiver-signature axis FAILs naming the missing signature and the agreement axes are still computed from the statement; `absent` is reserved for no statement at all (receiver axis `absent`, agreement axes `not_checked`).
+
 ## Claim ladder — what this slice unlocks
 
 **Nothing.** Per roadmap §5, this slice unlocks no new public claim:
