@@ -149,7 +149,14 @@ def _row_to_pipeline(
     if row.hook_json:
         try:
             hook = ContentHook.model_validate_json(row.hook_json)
-        except Exception:  # noqa: BLE001 -- optional stored hook: unparseable hook_json leaves hook=None by design
+        except Exception as exc:  # noqa: BLE001 -- optional stored hook: unparseable hook_json leaves hook=None by design
+            # Type name only, never exc_info: a ValidationError's text
+            # embeds the stored hook content it failed on (transcript
+            # snippets), which does not belong in operator logs.
+            logger.warning(
+                "stored hook_json failed to parse (%s); continuing without a hook",
+                type(exc).__name__,
+            )
             hook = None
 
     try:
@@ -196,7 +203,13 @@ def _row_to_campaign(row: ContentCampaignModel) -> LiveCampaign:
             for h in json.loads(row.hooks_json) or []:
                 try:
                     hooks.append(ContentHook.model_validate(h))
-                except Exception:  # noqa: BLE001, S112 -- per-item parse loop: one bad item is skipped, the remaining items still process
+                except Exception as exc:  # noqa: BLE001, S112 -- per-item parse loop: one bad item is skipped, the remaining items still process
+                    # Type name only, never exc_info: a ValidationError's
+                    # text embeds the stored hook item it failed on.
+                    logger.warning(
+                        "skipping an unparseable content hook item (%s)",
+                        type(exc).__name__,
+                    )
                     continue
         except json.JSONDecodeError:
             pass

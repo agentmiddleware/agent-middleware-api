@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from decimal import Decimal
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.config import DuplicateGuardMode, get_settings
+from app.core.langfuse_tracing import current_invoke_trace_id
 from app.core.resilience import run_with_write_conflict_retry
 from app.core.time import utc_now
 from app.db.database import get_session_factory
@@ -24,6 +26,8 @@ from app.services.signing_keys import (
     sha256_hex,
 )
 
+
+logger = logging.getLogger(__name__)
 
 _REASON_CODE_PATTERN = re.compile(r"[a-z][a-z0-9_.:-]{0,127}\Z")
 
@@ -89,6 +93,7 @@ def receipt_model_to_response(model: ReceiptModel) -> ReceiptResponse:
         reason_code=model.reason_code,
         audit_event_id=model.audit_event_id,
         approval_id=model.approval_id,
+        langfuse_trace_id=model.langfuse_trace_id,
         constraints_evaluated=_loads_dict(model.constraints_evaluated_json),
         created_at=model.created_at,
         signature=model.signature,
@@ -471,6 +476,10 @@ class ReceiptService:
                 reason_code=reason_code,
                 audit_event_id=audit_event_id,
                 approval_id=approval_id,
+                # Linkage only, outside the signed payload above: the trace
+                # id the adapter's invoke scope published for this invoke,
+                # or None when tracing was not configured for it.
+                langfuse_trace_id=current_invoke_trace_id(),
                 constraints_evaluated_json=json.dumps(constraints_evaluated)
                 if constraints_evaluated
                 else None,
@@ -534,10 +543,17 @@ class ReceiptService:
                     # unique idempotency link before deciding this really failed.
                     try:
                         await owned_session.rollback()
-                    except Exception:  # noqa: BLE001, S110 -- rollback is best-effort on a possibly broken connection; recovery proceeds on a fresh session and the original error is re-raised
+                    except Exception as rollback_exc:  # noqa: BLE001, S110 -- rollback is best-effort on a possibly broken connection; recovery proceeds on a fresh session and the original error is re-raised
                         # Recovery uses a fresh session because this connection may
                         # be exactly what lost the commit acknowledgement.
-                        pass
+                        # Type name only, never exc_info: the traceback would
+                        # chain to the commit error, whose SQLAlchemy text
+                        # embeds the receipt row's bound parameters.
+                        logger.warning(
+                            "receipt write rollback failed (%s); recovery proceeds "
+                            "on a fresh session",
+                            type(rollback_exc).__name__,
+                        )
                     if idempotency_record_id is not None:
                         async with factory() as recovery_session:
                             existing = await existing_response(recovery_session)

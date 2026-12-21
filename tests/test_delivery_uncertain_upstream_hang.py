@@ -272,8 +272,10 @@ PARKED = {
 
 
 async def test_upstream_hang_parks_as_delivery_uncertain_matching_named_fixture(
-    client, clean_database, hanging_upstream
+    client, clean_database, hanging_upstream, monkeypatch
 ):
+    for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"):
+        monkeypatch.delenv(name, raising=False)
     fixture = json.loads(FIXTURE.read_text())
     provisioned = await provision_agent_wallet(client)
     wallet_id = provisioned["agent_wallet_id"]

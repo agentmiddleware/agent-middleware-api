@@ -48,6 +48,7 @@
           "dispatch_attempt_id": "<any>",
           "idempotency_record_id": "<any>",
           "key_id": "<key_id>",
+          "langfuse_trace_id": null,
           "ledger_entry_id": "<any>",
           "outcome": "delivery_uncertain",
           "permit_id": "<permit_id>",

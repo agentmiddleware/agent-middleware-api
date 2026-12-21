@@ -3230,7 +3230,9 @@ async def _execute_registered_tool_inner(
         )
     except Exception:  # noqa: BLE001, S110 -- best-effort insight capture after a charged local invocation: a failure cannot affect the charge, so it is swallowed by design
         # Insight capture cannot affect a charged local invocation.
-        pass
+        logger.warning(
+            "insight capture failed after a charged local invocation", exc_info=True
+        )
     try:
         if inspect.iscoroutinefunction(func):
             result = await func(**arguments)

@@ -85,6 +85,7 @@ REQUIRED_TRUST_COLUMNS = {
             "action_schema_version",
             "action_public_tool_id",
             "action_upstream_binding_hash",
+            "langfuse_trace_id",
         }
     ),
 }
@@ -170,7 +171,9 @@ class _StatementReleasingCursor(sqlite3.Cursor):
         except Exception:  # noqa: BLE001, S110 -- statement reset on an already-unusable connection cannot succeed and there is nothing to recover; the original error is what propagates
             # The connection is already closed or otherwise unusable, so the
             # statement cannot be reset; the original error is what matters.
-            pass
+            logger.warning(
+                "statement release failed on an unusable connection", exc_info=True
+            )
 
 
 class _StatementReleasingConnection(sqlite3.Connection):

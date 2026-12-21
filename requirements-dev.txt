@@ -5,6 +5,7 @@
 
 pytest>=9.1.1
 pytest-asyncio>=1.4.0
+hypothesis>=6.100.0    # Property-based tests (tests/test_self_verification_properties.py)
 pytest-cov>=7.1.0
 mypy>=2.4.0            # Type checking
 # Optional OpenTelemetry extra, installed for tests only. Not a runtime dep.

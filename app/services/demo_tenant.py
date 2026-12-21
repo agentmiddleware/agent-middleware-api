@@ -434,8 +434,14 @@ async def _incr_counter(key: str, ttl_seconds: int) -> int | None:
                 try:
                     await client.aclose()
                 except Exception:  # noqa: BLE001, S110 -- best-effort close of a pooled connection during demo-tenant cleanup; a failed close leaves nothing to act on
-                    pass
+                    logger.warning(
+                        "failed to close the pooled Redis connection", exc_info=True
+                    )
         except Exception:  # noqa: BLE001 - Redis down: caller decides
+            logger.warning(
+                "Redis counter increment failed; reporting the counter unavailable",
+                exc_info=True,
+            )
             return None
     now = _time.time()
     async with _counters_lock():
