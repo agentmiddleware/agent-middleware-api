@@ -1,4 +1,5 @@
 # Permits Battery — Design A harness for the permits study
+> **Capability-freeze exception (AGENTS.md).** This work is measurement instrumentation for the founder-directed AMW evidence roadmap (2026-12-14), not a new customer-facing capability: it adds no production code path, no API surface, and no customer workflow. Its purpose is to produce the evidence — permit-enforcement measurements, provider-truth reconciliation, receipt verification semantics — that design partners and diligence reviewers have asked AMW to substantiate before any claim is made on the strength of the existing mechanisms. It is maintained under the roadmap's claim ladder: nothing in this package may be cited publicly until the gated staging measurements behind it have run. Approved: Christopher Sellers, founder, 2026-12-21.
 
 Phase 1A of the AMW evidence roadmap (`docs/research/evidence-roadmap-2026-12-14.md`
 §1.2), built as a `failure_lab` package in the failure lab's own conventions:
