@@ -218,3 +218,92 @@ def test_non_charge_gateway_entries_are_skipped_not_matched():
     assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
     assert report.non_charge_entries_skipped == 1
     assert report.rollup()["non_charge_entries_skipped"] == 1
+
+
+def test_amount_scaling_is_exact_beyond_default_decimal_precision():
+    """Scaling must not round: the default Decimal context has 28
+    significant digits, so a 29-digit provider amount scaled by "1" used
+    to round to the gateway amount and grade matched although the books
+    differ."""
+    entries = [_gateway("rk-hash-1", "pi_1", "1")]
+    provider = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", "1.0000000000000000000000000001")],
+        amount_scale="1",
+    )
+    report = run_reconciliation(entries, [provider])
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+    assert report.verdicts[0].provider_amount == "1.0000000000000000000000000001"
+
+
+@pytest.mark.parametrize("object_id", ["", "   "])
+def test_blank_provider_object_id_is_provider_unknown(object_id):
+    """A blank object id joins nothing: like a missing id it must fail
+    closed to provider_unknown, never join to a provider record that
+    happens to carry the same blank id and grade matched. The committed
+    blank-id provider record is left unmatched, so it also surfaces as
+    missing_at_gateway."""
+    entries = [_gateway("rk-hash-1", object_id, "10.00")]
+    records = [_provider_record(object_id, "10.00")]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [
+        Verdict.PROVIDER_UNKNOWN,
+        Verdict.MISSING_AT_GATEWAY,
+    ]
+
+
+def test_second_gateway_entry_under_one_object_id_detail():
+    """When the provider's single record is consumed by the first of two
+    gateway entries under one object id, the second is
+    missing_at_provider — but its detail must not claim the provider
+    books contain no record with that id; one existed and was already
+    paired."""
+    entries = [
+        _gateway("rk-hash-1", "pi_1", "10.00"),
+        _gateway("rk-hash-2", "pi_1", "10.00"),
+    ]
+    records = [_provider_record("pi_1", "10.00")]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [
+        Verdict.MATCHED,
+        Verdict.MISSING_AT_PROVIDER,
+    ]
+    assert "no unpaired provider record remains" in report.verdicts[1].detail
+
+
+def test_equal_amount_pairs_allocate_before_order_matters():
+    """Within one join key, committed equal-amount pairs are allocated
+    first: gateway [10, 20] against provider [20, 10] is two matches,
+    not two amount mismatches manufactured by consumption order."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10"), _gateway("rk-hash-2", "pi_1", "20")]
+    records = [_provider_record("pi_1", "20"), _provider_record("pi_1", "10")]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED, Verdict.MATCHED]
+
+
+def test_pending_record_does_not_shadow_committed_record():
+    """A PENDING record ahead of the committed record under one object id
+    must not shadow it: the gateway entry pairs with the committed charge
+    and matches. The leftover PENDING record is not a committed charge,
+    so per the orphan rule it earns no missing_at_gateway verdict."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    records = [
+        _provider_record("pi_1", "10.00", status=ProviderChargeStatus.PENDING),
+        _provider_record("pi_1", "10.00"),
+    ]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
+
+
+def test_exact_pair_wins_over_earlier_unmatched_entry():
+    """Allocation-first also means an exact pair is not stolen by an
+    earlier entry under the same key: gateway [10, 20] against a single
+    provider record of 20 matches the 20 entry and leaves the 10 entry
+    missing_at_provider, rather than amount_mismatch + missing."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10"), _gateway("rk-hash-2", "pi_1", "20")]
+    records = [_provider_record("pi_1", "20")]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [
+        Verdict.MISSING_AT_PROVIDER,
+        Verdict.MATCHED,
+    ]
