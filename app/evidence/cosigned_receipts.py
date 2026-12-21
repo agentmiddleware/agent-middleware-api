@@ -319,7 +319,7 @@ def verify_cosigned_receipt(
         else "gateway counter-signature does not cover this statement pair",
     )
 
-    if receipt.receiver_statement is None or receipt.receiver_signature is None:
+    if receipt.receiver_statement is None:
         absent = AxisResult(
             AxisStatus.ABSENT,
             "no receiver statement was issued; the effect is attested by "
@@ -339,7 +339,17 @@ def verify_cosigned_receipt(
             receiver_statement_presence="absent",
         )
 
-    if receiver_public_key_b64 is None:
+    if receipt.receiver_signature is None:
+        # The statement exists, so presence stays "present" (matching the
+        # receipt's own receiver_statement_presence); what failed is the
+        # signature axis. An unsigned statement attests nothing, and the
+        # agreement axes below are still computed from the statement.
+        receiver_axis = AxisResult(
+            AxisStatus.FAIL,
+            "receiver statement is present but the receiver signature is "
+            "missing; an unsigned statement attests nothing",
+        )
+    elif receiver_public_key_b64 is None:
         receiver_axis = AxisResult(
             AxisStatus.NOT_CHECKED,
             "no receiver public key supplied to the verifier",
