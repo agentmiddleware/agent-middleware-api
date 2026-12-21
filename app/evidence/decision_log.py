@@ -47,6 +47,9 @@ class RetryDirective(str, Enum):
     NEVER = "never"
 
 
+#: Always applied with fullmatch: a plain match against this $-anchored
+#: pattern would still accept a trailing newline ($ matches just before
+#: it), letting a code past validation that exact comparisons then miss.
 _REASON_CODE_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
 
 #: The one outcome whose charge/retry semantics must never be guessed from a
@@ -81,7 +84,7 @@ class PermitDecisionRecord:
     )
 
     def __post_init__(self) -> None:
-        if not _REASON_CODE_RE.match(self.reason_code):
+        if not _REASON_CODE_RE.fullmatch(self.reason_code):
             raise ValueError(
                 "reason_code must be namespaced (e.g. 'permit.expired'), "
                 f"got {self.reason_code!r}"
