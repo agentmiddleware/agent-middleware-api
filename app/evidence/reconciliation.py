@@ -38,7 +38,7 @@ not evidence about that effect at all.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from enum import Enum
 from typing import Iterable, Protocol, runtime_checkable
 
@@ -92,6 +92,21 @@ def _parse_amount(raw: str, *, field: str) -> Decimal:
     if not value.is_finite():
         raise ValueError(f"{field} must be a finite decimal string, got {raw!r}")
     return value
+
+
+def _exact_product(left: Decimal, right: Decimal) -> Decimal:
+    """Multiply two amounts exactly, whatever their precision.
+
+    The default Decimal context carries 28 significant digits, so scaling
+    a 29-digit provider amount by "1" would round it — and a rounded
+    amount can grade ``matched`` against a gateway amount it actually
+    differs from. An exact product needs at most as many significant
+    digits as both operands have between them.
+    """
+    precision = len(left.as_tuple().digits) + len(right.as_tuple().digits)
+    with localcontext() as context:
+        context.prec = precision
+        return left * right
 
 
 @dataclass(frozen=True)
@@ -211,7 +226,7 @@ class FakeProvider:
             return list(self._records)
         scaled: list[ProviderChargeRecord] = []
         for record in self._records:
-            amount = record.amount_decimal * self._amount_scale
+            amount = _exact_product(record.amount_decimal, self._amount_scale)
             scaled.append(
                 ProviderChargeRecord(
                     provider=record.provider,
@@ -288,14 +303,17 @@ def reconcile_entries(
 
     Matching is by ``(provider, provider_object_id)`` — the provider's own
     identifier is the only join key that cannot silently pair two different
-    charges. A gateway entry with no provider object id, or whose provider
-    supplied no read-back, reconciles to ``provider_unknown``; a provider
-    named in ``providers_read_ok`` supplied a read-back even when it
-    returned zero records. Provider
-    charge records left unmatched after every gateway entry is processed
-    are ``missing_at_gateway`` — including a second provider record with
-    the same object id as a matched one, which is what a duplicated charge
-    looks like in provider books.
+    charges. Within one join key, committed provider records whose amount
+    exactly equals a gateway entry's are allocated to that entry first, so
+    consumption order cannot manufacture mismatches; whatever is left over
+    on either side is then classified per entry. A gateway entry with no
+    provider object id (or a blank one), or whose provider supplied no
+    read-back, reconciles to ``provider_unknown``; a provider named in
+    ``providers_read_ok`` supplied a read-back even when it returned zero
+    records. Provider charge records left unmatched after every gateway
+    entry is processed are ``missing_at_gateway`` — including a second
+    provider record with the same object id as a matched one, which is
+    what a duplicated charge looks like in provider books.
     """
     unavailable = set(unavailable_providers)
     records_by_key: dict[tuple[str, str], list[ProviderChargeRecord]] = {}
@@ -311,20 +329,49 @@ def reconcile_entries(
             (record.provider, record.provider_object_id), []
         ).append(record)
 
-    verdicts: list[EntryVerdict] = []
+    charge_bearing: list[GatewayLedgerEntry] = []
     skipped = 0
     for entry in gateway_entries:
-        if not entry.is_charge_bearing:
+        if entry.is_charge_bearing:
+            charge_bearing.append(entry)
+        else:
             skipped += 1
+
+    # Allocate committed, equal-amount pairs within each join key before
+    # classifying remainders. Greedy in-order consumption would pair a
+    # gateway entry with whatever record came first under its key — two
+    # amount_mismatches for gateway [10, 20] against provider [20, 10],
+    # or a PENDING record shadowing the committed one behind it. An exact
+    # pair is unambiguous, so it is taken first; everything left over is
+    # classified by the per-entry rules, unchanged.
+    paired: dict[int, ProviderChargeRecord] = {}
+    for index, entry in enumerate(charge_bearing):
+        key = _join_key(entry, providers_seen=providers_seen, unavailable=unavailable)
+        if key is None:
             continue
-        verdicts.append(
-            _reconcile_gateway_entry(
-                entry,
-                records_by_key,
-                providers_seen=providers_seen,
-                unavailable=unavailable,
+        candidates = records_by_key.get(key, [])
+        for position, record in enumerate(candidates):
+            if (
+                record.is_committed_charge
+                and record.amount_decimal == entry.amount_decimal
+            ):
+                paired[index] = candidates.pop(position)
+                break
+
+    verdicts: list[EntryVerdict] = []
+    for index, entry in enumerate(charge_bearing):
+        paired_record = paired.get(index)
+        if paired_record is not None:
+            verdicts.append(_matched_verdict(entry, paired_record))
+        else:
+            verdicts.append(
+                _reconcile_gateway_entry(
+                    entry,
+                    records_by_key,
+                    providers_seen=providers_seen,
+                    unavailable=unavailable,
+                )
             )
-        )
 
     for (provider, object_id), records in records_by_key.items():
         for record in records:
@@ -350,6 +397,42 @@ def reconcile_entries(
     )
 
 
+def _join_key(
+    entry: GatewayLedgerEntry,
+    *,
+    providers_seen: set[str],
+    unavailable: set[str],
+) -> tuple[str, str] | None:
+    """The ``(provider, provider_object_id)`` join key for an entry, or
+    ``None`` when the entry cannot be joined to provider books: its
+    provider was unavailable or supplied no read-back, or it carries no
+    usable object id (missing or blank — a blank id would join on
+    nothing). Mirrors the fail-closed guards in
+    :func:`_reconcile_gateway_entry`, which distinguishes the cases for
+    its detail strings."""
+    if entry.provider in unavailable:
+        return None
+    if entry.provider_object_id is None or not entry.provider_object_id.strip():
+        return None
+    if entry.provider not in providers_seen:
+        return None
+    return (entry.provider, entry.provider_object_id)
+
+
+def _matched_verdict(
+    entry: GatewayLedgerEntry, record: ProviderChargeRecord
+) -> EntryVerdict:
+    return EntryVerdict(
+        verdict=Verdict.MATCHED,
+        provider=entry.provider,
+        detail="gateway ledger and provider books agree on this charge",
+        request_key_hash=entry.request_key_hash,
+        provider_object_id=entry.provider_object_id,
+        gateway_amount=entry.amount,
+        provider_amount=record.amount,
+    )
+
+
 def _reconcile_gateway_entry(
     entry: GatewayLedgerEntry,
     records_by_key: dict[tuple[str, str], list[ProviderChargeRecord]],
@@ -366,7 +449,7 @@ def _reconcile_gateway_entry(
             provider_object_id=entry.provider_object_id,
             gateway_amount=entry.amount,
         )
-    if entry.provider_object_id is None:
+    if entry.provider_object_id is None or not entry.provider_object_id.strip():
         return EntryVerdict(
             verdict=Verdict.PROVIDER_UNKNOWN,
             provider=entry.provider,
@@ -392,7 +475,7 @@ def _reconcile_gateway_entry(
         return EntryVerdict(
             verdict=Verdict.MISSING_AT_PROVIDER,
             provider=entry.provider,
-            detail="provider books contain no record with this object id",
+            detail="no unpaired provider record remains with this object id",
             request_key_hash=entry.request_key_hash,
             provider_object_id=entry.provider_object_id,
             gateway_amount=entry.amount,
@@ -426,15 +509,7 @@ def _reconcile_gateway_entry(
             gateway_amount=entry.amount,
             provider_amount=record.amount,
         )
-    return EntryVerdict(
-        verdict=Verdict.MATCHED,
-        provider=entry.provider,
-        detail="gateway ledger and provider books agree on this charge",
-        request_key_hash=entry.request_key_hash,
-        provider_object_id=entry.provider_object_id,
-        gateway_amount=entry.amount,
-        provider_amount=record.amount,
-    )
+    return _matched_verdict(entry, record)
 
 
 def run_reconciliation(
