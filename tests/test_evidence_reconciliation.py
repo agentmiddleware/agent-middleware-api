@@ -455,3 +455,102 @@ def test_scaling_verdicts_ignore_ambient_decimal_context_state():
     finally:
         context.traps[Inexact] = False
         context.clear_flags()
+
+
+def test_scaling_moderate_exponent_renders_compactly():
+    """A scaled amount with a large exponent must not expand into a
+    fixed-point string of zeros.
+
+    Fixed-point rendering spends one character per power of ten, so
+    1e100000 scaled by 1e100000 rendered as a 200,001-character string —
+    and the string grows linearly with the exponent, without bound.
+    The scaled amount now renders scientifically past a fixed-point
+    length limit: the same exact value, in a handful of characters.
+    On the pre-fix code this test fails on the provider_amount
+    assertion (a 200,001-character string of zeros)."""
+    entries = [_gateway("rk-hash-1", "pi_1", "1")]
+    provider = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", "1e100000")],
+        amount_scale="1e100000",
+    )
+    report = run_reconciliation(entries, [provider])
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+    assert report.verdicts[0].provider_amount == "1e+200000"
+
+
+def test_scaling_huge_exponent_renders_compactly():
+    """The extreme of the same defect: 1e20000000 scaled by 1e20000000
+    is a perfectly representable exact product (the widened context in
+    _exact_product admits it), but its fixed-point form is a
+    40,000,001-character string — and a somewhat larger exponent would
+    make the allocation raise MemoryError inside fetch_charges,
+    escaping run_reconciliation entirely instead of producing a
+    verdict. The run must complete, grade the entry, and carry the
+    amount in compact scientific form that parses back to the exact
+    product."""
+    entries = [_gateway("rk-hash-1", "pi_1", "1")]
+    provider = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", "1e20000000")],
+        amount_scale="1e20000000",
+    )
+    report = run_reconciliation(entries, [provider])
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+    provider_amount = report.verdicts[0].provider_amount
+    assert provider_amount == "1e+40000000"
+    assert Decimal(provider_amount) == Decimal("1e40000000")
+
+
+def test_scaling_huge_amounts_can_still_match_exactly():
+    """Compact rendering is a spelling, not an approximation: a gateway
+    amount written in exponent form and a provider amount that scales
+    to the same value must grade matched, with the rendered provider
+    amount parsing back to the identical Decimal."""
+    entries = [_gateway("rk-hash-1", "pi_1", "1e200000")]
+    provider = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", "1e100000")],
+        amount_scale="1e100000",
+    )
+    report = run_reconciliation(entries, [provider])
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
+    assert report.verdicts[0].provider_amount == "1e+200000"
+
+
+def test_scaling_render_boundary_stays_fixed_point_at_the_limit():
+    """The fixed-point/scientific switch is a length computed from the
+    Decimal's tuple, and the boundary is exact: a scaled amount whose
+    fixed-point form is exactly the 4096-character limit still renders
+    fixed-point (the spelling ordinary amounts use), and one character
+    past it renders scientifically. If the limit in the module changes,
+    these products must be re-derived — the failures are the reminder.
+    """
+    at_limit = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", "1")],
+        amount_scale="1e4095",
+    )
+    report = run_reconciliation([_gateway("rk-hash-1", "pi_1", "2")], [at_limit])
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+    assert report.verdicts[0].provider_amount == "1" + "0" * 4095
+
+    past_limit = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", "1")],
+        amount_scale="1e4096",
+    )
+    report = run_reconciliation([_gateway("rk-hash-1", "pi_1", "2")], [past_limit])
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+    assert report.verdicts[0].provider_amount == "1e+4096"
+
+    negative_at_limit = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", "1")],
+        amount_scale="1e-4094",
+    )
+    report = run_reconciliation(
+        [_gateway("rk-hash-1", "pi_1", "0")], [negative_at_limit]
+    )
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+    assert report.verdicts[0].provider_amount == "0." + "0" * 4093 + "1"
