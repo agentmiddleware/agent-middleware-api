@@ -554,3 +554,105 @@ def test_scaling_render_boundary_stays_fixed_point_at_the_limit():
     )
     assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
     assert report.verdicts[0].provider_amount == "0." + "0" * 4093 + "1"
+
+
+@pytest.mark.parametrize("bad_amount", [0.1, True, False])
+def test_non_string_amounts_are_rejected_at_construction(bad_amount):
+    """Amounts are decimal strings by contract, and the parser must
+    enforce it: Decimal accepts floats and bools, and both are silently
+    wrong as money. Decimal(0.1) is the binary artifact
+    0.1000000000000000055511151231257827…, so a float amount would be
+    compared as that artifact rather than the amount meant; Decimal(True)
+    is 1, so a bool would compare as a plausible-looking charge. Either
+    must raise at construction, before any comparison — on both sides of
+    the reconciliation."""
+    with pytest.raises(ValueError, match="must be a decimal string"):
+        _gateway("rk-hash-1", "pi_1", bad_amount)
+    with pytest.raises(ValueError, match="must be a decimal string"):
+        _provider_record("pi_1", bad_amount)
+
+
+@pytest.mark.parametrize("bad_scale", [0.5, True])
+def test_non_string_amount_scale_is_rejected(bad_scale):
+    """The FakeProvider's amount_scale goes through the same parser as
+    every other amount: a float or bool scale is rejected at
+    construction instead of silently scaling by a binary artifact
+    (or by 1, for True)."""
+    with pytest.raises(ValueError, match="must be a decimal string"):
+        FakeProvider("stripe", [], amount_scale=bad_scale)
+
+
+class _RawRecordProvider:
+    """A read-back that builds its records inside fetch_charges from a
+    raw amount, the way an adapter reading provider JSON does — where an
+    amount can arrive as a JSON number or a garbled spelling rather than
+    the decimal string the contract requires."""
+
+    provider = "stripe"
+
+    def __init__(self, raw_amount):
+        self._raw_amount = raw_amount
+
+    def fetch_charges(self):
+        return [
+            ProviderChargeRecord(
+                provider="stripe",
+                provider_object_id="pi_1",
+                amount=self._raw_amount,
+                status=ProviderChargeStatus.CHARGED,
+            )
+        ]
+
+
+@pytest.mark.parametrize("raw_amount", [0.1, True, "not-a-number"])
+def test_unbuildable_provider_readback_grades_provider_unknown(raw_amount):
+    """A read-back whose records cannot be constructed — the record
+    build inside fetch_charges raises _parse_amount's ValueError — is
+    not a faithful read-back. It must fail closed as provider_unknown,
+    exactly like an unavailable provider: never a comparison against a
+    float's binary artifact, and never an exception escaping
+    run_reconciliation."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    report = run_reconciliation(entries, [_RawRecordProvider(raw_amount)])
+    assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+    assert report.providers_unavailable == ("stripe",)
+
+
+def test_one_unbuildable_readback_does_not_kill_the_run():
+    """The fail-closed conversion is per provider: one provider's
+    unbuildable read-back grades its own entries provider_unknown while
+    another provider's entries still reconcile normally."""
+    entries = [
+        _gateway("rk-hash-1", "pi_1", "10.00"),
+        _gateway("rk-hash-2", "ch_1", "3.00", provider="paypal"),
+    ]
+    good = FakeProvider("paypal", [_provider_record("ch_1", "3.00", provider="paypal")])
+    report = run_reconciliation(entries, [_RawRecordProvider(0.1), good])
+    by_key = {v.request_key_hash: v.verdict for v in report.verdicts}
+    assert by_key == {
+        "rk-hash-1": Verdict.PROVIDER_UNKNOWN,
+        "rk-hash-2": Verdict.MATCHED,
+    }
+    assert report.providers_unavailable == ("stripe",)
+
+
+@pytest.mark.parametrize(
+    "charge_state",
+    [ChargeState.NOT_CHARGED, ChargeState.REFUNDED, ChargeState.UNKNOWN],
+)
+def test_orphan_detail_when_a_skipped_entry_shares_the_key(charge_state):
+    """A leftover committed provider record grades missing_at_gateway
+    even when a gateway entry with the same object id exists but was
+    skipped as non-charge-bearing. The verdict is right; the detail
+    must be too — it may claim only that no *charge-bearing* entry
+    corresponds, not that no gateway ledger entry exists."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00", charge_state=charge_state)]
+    records = [_provider_record("pi_1", "10.00")]
+    report = reconcile_entries(entries, records)
+    assert report.non_charge_entries_skipped == 1
+    orphans = report.verdicts_for(Verdict.MISSING_AT_GATEWAY)
+    assert len(orphans) == 1
+    assert orphans[0].detail == (
+        "provider books show a committed charge with no corresponding "
+        "charge-bearing gateway ledger entry"
+    )
