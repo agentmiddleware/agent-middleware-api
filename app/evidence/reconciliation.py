@@ -274,7 +274,7 @@ def _render_amount(amount: Decimal) -> str:
     decimal module's own limits: a compact input like ``1e20000000``
     scaled by ``1e20000000`` would render as a 40-million-character
     string of zeros, and a larger one as a multi-gigabyte string whose
-    allocation raises ``MemoryError`` inside
+    allocation raises MemoryError inside
     :meth:`FakeProvider.fetch_charges` — escaping
     :func:`run_reconciliation`, which converts only
     :class:`ProviderUnavailableError` into verdicts. A fail-closed
