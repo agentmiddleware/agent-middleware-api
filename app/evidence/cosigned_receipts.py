@@ -8,8 +8,9 @@ counter-signs the pair.
 
 The verifier is deliberately axis-based. It reports each check separately —
 gateway signature, receiver signature, and cross-statement agreement on the
-request-key hash, the amount, and the provider object ID — and it never
-collapses them into a single pass/fail verdict. A verified pair supports
+request-key hash, the amount, the provider object ID, and the effect status
+against the gateway's decision — and it never collapses them into a single
+pass/fail verdict. A verified pair supports
 only a procedural claim: *this gateway decided this, this receiver attested
 this outcome.* It does not, at any tier, establish that the action was safe
 or correct (the evidence-safety gap), and nothing in this module renders
@@ -262,7 +263,14 @@ class VerificationReport:
     agreement_request_key_hash: AxisResult
     agreement_amount: AxisResult
     agreement_provider_object_id: AxisResult
+    agreement_effect_status: AxisResult
     receiver_statement_presence: str
+    #: The attested outcome itself, surfaced next to the axes so a
+    #: consumer never has to re-open the receipt to see what the two
+    #: statements actually said: the gateway's decision, and the
+    #: receiver's effect status (``None`` when there is no statement).
+    gateway_decision: str = ""
+    receiver_effect_status: str | None = None
     note: str = CLAIM_BOUNDARY_NOTE
 
     def to_dict(self) -> dict[str, Any]:
@@ -276,18 +284,69 @@ class VerificationReport:
             "agreement_request_key_hash": axis(self.agreement_request_key_hash),
             "agreement_amount": axis(self.agreement_amount),
             "agreement_provider_object_id": axis(self.agreement_provider_object_id),
+            "agreement_effect_status": axis(self.agreement_effect_status),
             "receiver_statement_presence": self.receiver_statement_presence,
+            "gateway_decision": self.gateway_decision,
+            "receiver_effect_status": self.receiver_effect_status,
             "note": self.note,
         }
 
 
+#: Noun phrases for the both-absent agreement detail, per axis label.
+_ABSENT_NOUNS = {
+    "amount": "an amount",
+    "provider_object_id": "a provider object id",
+    "request_key_hash": "a request key hash",
+}
+
+
 def _agreement(gateway_value: Any, receiver_value: Any, label: str) -> AxisResult:
+    if gateway_value is None and receiver_value is None:
+        # Both statements omit the field: there is nothing to agree on.
+        # PASS here would be vacuous — indistinguishable from a real
+        # agreement — so the axis is NOT_CHECKED, not passed.
+        noun = _ABSENT_NOUNS.get(label, f"a {label}")
+        return AxisResult(
+            AxisStatus.NOT_CHECKED,
+            f"neither statement carries {noun}; agreement cannot be checked",
+        )
     if gateway_value == receiver_value:
         return AxisResult(AxisStatus.PASS, f"{label} agrees across statements")
     return AxisResult(
         AxisStatus.FAIL,
         f"{label} differs: gateway states {gateway_value!r}, "
         f"receiver states {receiver_value!r}",
+    )
+
+
+def _effect_status_agreement(decision: str, effect_status: EffectStatus) -> AxisResult:
+    """Consistency between the gateway's decision and the attested effect.
+
+    The gateway statement's ``decision`` is a free-form string; the only
+    value that authorizes an effect is ``"allow"`` (the value the gateway
+    writes for an allowed invoke, mirroring ``Decision.ALLOW`` in the
+    permit decision log). Every other decision — ``deny``,
+    ``fail_closed``, anything else — authorizes no effect, so the only
+    consistent receiver attestation is NOT_COMMITTED. UNKNOWN is
+    consistent with neither: it is not evidence an allowed effect
+    committed, and it is not evidence a denied one did not.
+    """
+    if decision == "allow":
+        consistent = effect_status is EffectStatus.COMMITTED
+        expectation = "an allowed call must end committed"
+    else:
+        consistent = effect_status is EffectStatus.NOT_COMMITTED
+        expectation = "a call the gateway did not allow must not commit"
+    if consistent:
+        return AxisResult(
+            AxisStatus.PASS,
+            f"gateway decision {decision!r} is consistent with receiver "
+            f"effect_status {effect_status.value!r}",
+        )
+    return AxisResult(
+        AxisStatus.FAIL,
+        f"gateway decision {decision!r} contradicts receiver "
+        f"effect_status {effect_status.value!r}: {expectation}",
     )
 
 
@@ -299,10 +358,13 @@ def verify_cosigned_receipt(
 ) -> VerificationReport:
     """Verify a Tier-2 receipt offline, one axis at a time.
 
-    A gateway that fabricates an effect fails here in one of two ways: the
-    receiver statement is absent (surfaced, not passed), or a genuine
+    A gateway that fabricates an effect fails here in one of three ways:
+    the receiver statement is absent (surfaced, not passed); a genuine
     receiver statement disagrees with the gateway's on the key hash, the
-    amount, or the provider object ID.
+    amount, or the provider object ID; or the receiver's effect status
+    contradicts the gateway's decision — an allowed call the receiver
+    says never committed, or a call the gateway says it did not allow
+    whose effect committed anyway.
     """
     gateway_ok = _verify(
         gateway_public_key_b64,
@@ -342,7 +404,10 @@ def verify_cosigned_receipt(
             agreement_request_key_hash=not_checked,
             agreement_amount=not_checked,
             agreement_provider_object_id=not_checked,
+            agreement_effect_status=not_checked,
             receiver_statement_presence="absent",
+            gateway_decision=receipt.gateway_statement.decision,
+            receiver_effect_status=None,
         )
 
     if receipt.receiver_signature is None:
@@ -408,5 +473,10 @@ def verify_cosigned_receipt(
             receiver.provider_object_id,
             "provider_object_id",
         ),
+        agreement_effect_status=_effect_status_agreement(
+            gateway.decision, receiver.effect_status
+        ),
         receiver_statement_presence="present",
+        gateway_decision=gateway.decision,
+        receiver_effect_status=receiver.effect_status.value,
     )
