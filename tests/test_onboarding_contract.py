@@ -7,7 +7,6 @@ gates. These are cheap to re-break in a docs edit, so they are pinned.
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import tomllib
@@ -469,25 +468,16 @@ def test_troubleshooting_error_headings_match_raised_errors() -> None:
         )
 
 
-def test_server_json_does_not_advertise_the_disabled_standard_mcp_remote() -> None:
-    """No registry remote while the production SOP keeps `POST /mcp` off.
+def test_api_repo_does_not_carry_a_conflicting_mcp_registry_manifest() -> None:
+    """Canonical MCP Registry server.json lives in agent-middleware (SEL-851).
 
-    With ENABLE_STANDARD_MCP_ENDPOINT forbidden on the first-party origin,
-    `/mcp` answers 404 there, so a `remotes` entry would advertise a transport
-    the server does not serve. Adding one means changing the SOP first
-    (docs/mcp-registry-submission.md, "Publish gate"), then this test.
+    A second root manifest in this API repo previously published under the wrong
+    package name. Retirement is enforced here; honesty details are in
+    tests/test_mcp_registry_manifest.py.
     """
 
-    deploy_sop = (REPO_ROOT / "docs" / "deploy-railway.md").read_text()
-    sop_row = next(
-        line
-        for line in deploy_sop.splitlines()
-        if line.startswith("| `ENABLE_STANDARD_MCP_ENDPOINT` |")
-    )
-    assert "Do not turn this on" in sop_row
-    manifest = json.loads((REPO_ROOT / "server.json").read_text())
-    assert not manifest.get("remotes"), (
-        "server.json declares a remote the production SOP keeps disabled"
+    assert not (REPO_ROOT / "server.json").exists(), (
+        "retire root server.json; publish from agentmiddleware/agent-middleware"
     )
     submission = (REPO_ROOT / "docs" / "mcp-registry-submission.md").read_text()
-    assert "deploy-railway.md#required-production-variables" in submission
+    assert "io.github.agentmiddleware/agent-middleware" in submission

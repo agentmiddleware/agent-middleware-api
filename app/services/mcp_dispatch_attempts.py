@@ -1605,7 +1605,9 @@ class McpDispatchAttemptService:
                 )
             except Exception:  # noqa: BLE001, S110 -- setting span attributes cannot change send authority or block the dispatch claim, so a failure is swallowed by design
                 # Span attributes cannot change send authority or block the claim.
-                pass
+                logger.warning(
+                    "failed to set span attributes for a dispatch claim", exc_info=True
+                )
             try:
                 schedule_attempt(
                     attempt_id=attempt.attempt_id,
@@ -1615,7 +1617,7 @@ class McpDispatchAttemptService:
                 )
             except Exception:  # noqa: BLE001, S110 -- insight capture cannot change send authority or trigger a redispatch, so a failure is swallowed by design
                 # Insight capture cannot change send authority or trigger redispatch.
-                pass
+                logger.warning("dispatch insight capture failed", exc_info=True)
             return attempt
 
     async def _claim_dispatch(self, attempt_id: str) -> McpDispatchAttemptModel:
