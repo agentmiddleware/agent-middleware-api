@@ -126,7 +126,13 @@ reduction — the exact gap the evaluation named.
   `delivery_uncertain` incidence and time-to-reconciliation.
 - **Incident definition, fixed in advance:** a committed effect that the
   operator, on review, states they would not have authorized. Counted from
-  operator review of the decision log, not from gateway self-assessment.
+  operator review, not from gateway self-assessment. The decision log
+  alone cannot support that review — it records the decision, not whether
+  the effect committed or what the payload contained — so the review joins
+  each record to the Phase 0.3 provider read-back / reconciliation report,
+  which is the source of committed-effect status, and to the payload
+  behind the record's `payload_hash`, which is the context the operator
+  is actually judging.
 - **Reporting cadence:** monthly internal roll-up; external publication only
   at ≥3 deployments and ≥1,000 governed consequential calls, with operators'
   written consent for aggregate, anonymized figures.
