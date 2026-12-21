@@ -1,0 +1,184 @@
+"""Tests for Tier-1 provider-truth reconciliation (evidence roadmap Phase 0.3).
+
+Grading is from the two systems of record only — gateway ledger entries in,
+provider read-back records in, per-entry verdicts out. The adversarial cases
+are the point: a provider that mis-reports amounts (the Token Budgets A7
+shape), a gateway that claims a charge the provider never saw, and a
+provider that cannot be read at all must each surface as data, never as a
+silent match.
+"""
+
+from __future__ import annotations
+
+from app.evidence.reconciliation import (
+    ChargeState,
+    FakeProvider,
+    GatewayLedgerEntry,
+    ProviderChargeRecord,
+    ProviderChargeStatus,
+    Verdict,
+    reconcile_entries,
+    run_reconciliation,
+)
+
+
+def _gateway(
+    key_hash: str,
+    object_id: str | None,
+    amount: str,
+    *,
+    provider: str = "stripe",
+    charge_state: ChargeState = ChargeState.CHARGED,
+) -> GatewayLedgerEntry:
+    return GatewayLedgerEntry(
+        request_key_hash=key_hash,
+        tool="payments.charge",
+        provider=provider,
+        amount=amount,
+        charge_state=charge_state,
+        provider_object_id=object_id,
+    )
+
+
+def _provider_record(
+    object_id: str,
+    amount: str,
+    *,
+    provider: str = "stripe",
+    status: ProviderChargeStatus = ProviderChargeStatus.CHARGED,
+) -> ProviderChargeRecord:
+    return ProviderChargeRecord(
+        provider=provider,
+        provider_object_id=object_id,
+        amount=amount,
+        status=status,
+    )
+
+
+def test_honest_books_all_matched():
+    entries = [
+        _gateway("rk-hash-1", "pi_1", "10.00"),
+        _gateway("rk-hash-2", "pi_2", "2.50"),
+    ]
+    records = [
+        _provider_record("pi_1", "10.00"),
+        _provider_record("pi_2", "2.5"),  # same amount, other spelling
+    ]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED, Verdict.MATCHED]
+    rollup = report.rollup()
+    assert rollup["by_verdict"] == {"matched": 2}
+    assert rollup["total_verdicts"] == 2
+
+
+def test_provider_underreporting_by_2x_flags_every_entry():
+    """Token Budgets A7 shape: the provider reports half the true amounts.
+
+    Every affected entry must come back amount_mismatch; none may be
+    silently matched, and the roll-up must show zero matches.
+    """
+    entries = [
+        _gateway("rk-hash-1", "pi_1", "10.00"),
+        _gateway("rk-hash-2", "pi_2", "4.00"),
+        _gateway("rk-hash-3", "pi_3", "1.00"),
+    ]
+    provider = FakeProvider(
+        "stripe",
+        [
+            _provider_record("pi_1", "10.00"),
+            _provider_record("pi_2", "4.00"),
+            _provider_record("pi_3", "1.00"),
+        ],
+        amount_scale="0.5",
+    )
+    report = run_reconciliation(entries, [provider])
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH] * 3
+    assert report.rollup()["by_verdict"] == {"amount_mismatch": 3}
+    assert report.verdicts_for(Verdict.MATCHED) == []
+    first = report.verdicts[0]
+    assert first.gateway_amount == "10.00"
+    assert first.provider_amount == "5.000"
+
+
+def test_gateway_charge_provider_never_saw_is_missing_at_provider():
+    entries = [_gateway("rk-hash-1", "pi_ghost", "10.00")]
+    records = [_provider_record("pi_other", "10.00")]
+    report = reconcile_entries(entries, records)
+    verdicts = {(v.request_key_hash, v.verdict) for v in report.verdicts}
+    assert ("rk-hash-1", Verdict.MISSING_AT_PROVIDER) in verdicts
+
+
+def test_provider_charge_with_no_gateway_entry_is_missing_at_gateway():
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    records = [
+        _provider_record("pi_1", "10.00"),
+        _provider_record("pi_orphan", "7.25"),
+    ]
+    report = reconcile_entries(entries, records)
+    orphans = report.verdicts_for(Verdict.MISSING_AT_GATEWAY)
+    assert len(orphans) == 1
+    assert orphans[0].provider_object_id == "pi_orphan"
+    assert orphans[0].request_key_hash is None
+    assert report.rollup()["by_verdict"] == {"matched": 1, "missing_at_gateway": 1}
+
+
+def test_duplicate_provider_record_is_missing_at_gateway():
+    """A second provider record under one object id is what a duplicated
+    charge looks like in provider books; it must not be consumed silently
+    by the single matching gateway entry."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    records = [_provider_record("pi_1", "10.00"), _provider_record("pi_1", "10.00")]
+    report = reconcile_entries(entries, records)
+    assert report.rollup()["by_verdict"] == {"matched": 1, "missing_at_gateway": 1}
+
+
+def test_unavailable_provider_yields_provider_unknown_not_exception():
+    entries = [
+        _gateway("rk-hash-1", "pi_1", "10.00"),
+        _gateway("rk-hash-2", "ch_1", "3.00", provider="paypal"),
+    ]
+    down = FakeProvider("stripe", available=False)
+    up = FakeProvider("paypal", [_provider_record("ch_1", "3.00", provider="paypal")])
+    report = run_reconciliation(entries, [down, up])
+    by_key = {v.request_key_hash: v.verdict for v in report.verdicts}
+    assert by_key == {
+        "rk-hash-1": Verdict.PROVIDER_UNKNOWN,
+        "rk-hash-2": Verdict.MATCHED,
+    }
+    assert report.providers_unavailable == ("stripe",)
+    assert report.rollup()["providers_unavailable"] == ["stripe"]
+
+
+def test_entry_without_provider_object_id_is_provider_unknown():
+    entries = [_gateway("rk-hash-1", None, "10.00")]
+    records = [_provider_record("pi_1", "10.00")]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [
+        Verdict.PROVIDER_UNKNOWN,
+        Verdict.MISSING_AT_GATEWAY,
+    ]
+
+
+def test_provider_record_not_a_committed_charge_is_missing_at_provider():
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    records = [_provider_record("pi_1", "10.00", status=ProviderChargeStatus.FAILED)]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [Verdict.MISSING_AT_PROVIDER]
+    assert "failed" in report.verdicts[0].detail
+
+
+def test_non_charge_gateway_entries_are_skipped_not_matched():
+    entries = [
+        _gateway("rk-hash-1", "pi_1", "10.00"),
+        _gateway(
+            "rk-hash-2",
+            None,
+            "10.00",
+            charge_state=ChargeState.NOT_CHARGED,
+        ),
+    ]
+    records = [_provider_record("pi_1", "10.00")]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
+    assert report.non_charge_entries_skipped == 1
+    assert report.rollup()["non_charge_entries_skipped"] == 1
