@@ -8,7 +8,10 @@ so script/style content can leak into extracted text. Self-closing
 
 from __future__ import annotations
 
-from app.services.awi_representation import ProgressiveRepresentationEngine
+from app.services.awi_representation import (
+    ProgressiveRepresentationEngine,
+    _ScriptStyleStrippingTextExtractor,
+)
 
 
 def _text(html: str) -> str:
@@ -87,3 +90,86 @@ def test_self_closing_style_cdata_keeps_literal_script_markup() -> None:
 def test_self_closing_style_cdata_keeps_angle_bracket_text() -> None:
     html = "before<style/>a<b</style><p>after</p>"
     assert _text(html) == "before after"
+
+
+def test_attribute_bearing_style_end_tag_keeps_following_text() -> None:
+    # Python 3.12 raw-text mode historically misses ``</style foo>``.
+    html = "<div>keep</div><style>LEAK</style foo><span>ok</span>"
+    assert _text(html) == "keep ok"
+
+
+def test_malformed_marked_section_does_not_abort_extraction() -> None:
+    # Some 3.12 builds raise AssertionError: unknown status keyword 'foo'.
+    html = "<p>before</p><![foo]><p>after</p>"
+    assert _text(html) == "before after"
+
+
+def test_parse_marked_section_accepts_unknown_keyword() -> None:
+    parser = _ScriptStyleStrippingTextExtractor()
+    parser.rawdata = "<![foo]><p>after</p>"
+    assert parser.parse_marked_section(0) == len("<![foo]>")
+
+
+def test_script_inside_iframe_does_not_leak() -> None:
+    html = "<iframe><script>LEAK</script></iframe><p>after</p>"
+    assert _text(html) == "after"
+
+
+def test_style_inside_iframe_does_not_leak() -> None:
+    html = "<iframe><style>LEAK</style></iframe><p>after</p>"
+    assert _text(html) == "after"
+
+
+def test_script_inside_noembed_does_not_leak() -> None:
+    html = "<noembed><script>LEAK</script></noembed><p>after</p>"
+    assert _text(html) == "after"
+
+
+def test_script_inside_noframes_does_not_leak() -> None:
+    html = "<noframes><script>LEAK</script></noframes><p>after</p>"
+    assert _text(html) == "after"
+
+
+def test_script_inside_xmp_does_not_leak() -> None:
+    html = "<xmp><script>LEAK</script></xmp><p>after</p>"
+    assert _text(html) == "after"
+
+
+def test_script_inside_textarea_does_not_leak() -> None:
+    html = "<textarea><script>LEAK</script></textarea><p>after</p>"
+    assert _text(html) == "after"
+
+
+def test_script_inside_title_does_not_leak() -> None:
+    html = "<title><script>LEAK</script></title><p>after</p>"
+    assert _text(html) == "after"
+
+
+def test_style_inside_xmp_does_not_leak() -> None:
+    html = "<xmp><style>LEAK</style></xmp><p>after</p>"
+    assert _text(html) == "after"
+
+
+def test_iframe_plain_text_still_extracted() -> None:
+    html = "<iframe>hello</iframe><p>after</p>"
+    assert _text(html) == "hello after"
+
+
+def test_bare_less_than_does_not_recurse() -> None:
+    assert _text("a < b") == "a < b"
+
+
+def test_escaped_script_in_ordinary_text_is_kept() -> None:
+    assert _text("<p>&lt;script&gt;text&lt;/script&gt;</p>") == "<script>text</script>"
+
+
+def test_escaped_script_phrase_in_ordinary_text_is_kept() -> None:
+    html = "<p>Use &lt;script&gt; tags carefully &lt;/script&gt; here</p>"
+    assert _text(html) == "Use <script> tags carefully </script> here"
+
+
+def test_escaped_style_in_ordinary_text_is_kept() -> None:
+    assert (
+        _text("before &lt;style&gt;body{color:red}&lt;/style&gt; after")
+        == "before <style>body{color:red}</style> after"
+    )

@@ -18,6 +18,31 @@ from typing import Any
 
 from ..schemas.awi import AWIRepresentationType
 
+# Older CPython HTMLParser builds only recognize ``</script>`` / ``</style>``
+# (optional whitespace) while in raw-text mode, so ``</script\t foo>`` never
+# closes the element and the rest of the page is dropped. Rewrite those end
+# tags before parsing so 3.11–3.13 agree with 3.14.
+_SCRIPT_STYLE_END_TAG = re.compile(
+    r"</(?P<tag>script|style)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+# HTMLParser emits nested markup as character data inside these containers
+# (CDATA_CONTENT_ELEMENTS / RCDATA_CONTENT_ELEMENTS minus script/style, which
+# we skip entirely). Only re-extract data while inside one of them.
+_RAWTEXT_OR_RCDATA_CONTAINERS = frozenset(
+    tag
+    for tag in HTMLParser.CDATA_CONTENT_ELEMENTS + HTMLParser.RCDATA_CONTENT_ELEMENTS
+    if tag not in ("script", "style")
+)
+
+
+def _normalize_script_style_end_tags(html: str) -> str:
+    return _SCRIPT_STYLE_END_TAG.sub(
+        lambda match: f"</{match.group('tag').lower()}>",
+        html,
+    )
+
 
 class _ScriptStyleStrippingTextExtractor(HTMLParser):
     """Collect readable text while dropping script/style element content.
@@ -32,6 +57,25 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
         self._parts: list[str] = []
         self._skip_depth = 0
         self._skip_tag: str | None = None
+        self._rawtext_depth = 0
+        self._rawtext_tag: str | None = None
+
+    def feed(self, data: str) -> None:
+        super().feed(_normalize_script_style_end_tags(data))
+
+    def parse_marked_section(self, i: int, report: int = 1) -> int:
+        """Tolerate ``<![foo]>`` instead of raising on unknown keywords.
+
+        Some 3.12 HTMLParser builds call ``_markupbase.parse_marked_section``,
+        which raises ``AssertionError: unknown status keyword 'foo'``.
+        """
+        rawdata = self.rawdata
+        if rawdata[i : i + 3] != "<![":
+            return -1
+        j = rawdata.find(">", i + 3)
+        if j < 0:
+            return -1
+        return j + 1
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self._skip_depth:
@@ -42,6 +86,10 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
             self._skip_tag = tag
             self._skip_depth = 1
             return
+        if tag in _RAWTEXT_OR_RCDATA_CONTAINERS and self._rawtext_depth == 0:
+            # HTMLParser already emits inner markup as data for these tags.
+            self._rawtext_tag = tag
+            self._rawtext_depth = 1
         self._parts.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
@@ -50,20 +98,27 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
                 self._skip_depth = 0
                 self._skip_tag = None
             return
+        if self._rawtext_depth and tag == self._rawtext_tag:
+            self._rawtext_depth = 0
+            self._rawtext_tag = None
         self._parts.append(" ")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # A trailing slash does not self-close script/style in HTML; treat like
-        # a start tag so following content is suppressed until the real end tag
-        # (matches main's ``<script[^>]*>.*?</script>`` span for this shape).
+        # a start tag so following content is suppressed until the real end tag.
+        # HTMLParser does not enter CDATA/raw-text mode for start-end tags, so
+        # set it here; otherwise markup like ``"<style>"`` inside a ``<script/>``
+        # body is parsed as real tags and the matching end tag never closes skip.
         if self._skip_depth:
             return
         if tag in ("script", "style"):
             self._skip_tag = tag
             self._skip_depth = 1
-            # startendtag does not enter raw-text mode by itself; without
-            # CDATA, markup like "<style>" or "a<b" inside the region is
-            # parsed as real tags and can swallow the matching end tag.
+            self.set_cdata_mode(tag)
+            return
+        if tag in _RAWTEXT_OR_RCDATA_CONTAINERS and self._rawtext_depth == 0:
+            self._rawtext_tag = tag
+            self._rawtext_depth = 1
             self.set_cdata_mode(tag)
             return
         self._parts.append(" ")
@@ -71,6 +126,16 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
             return
+        # Only re-extract inside rawtext/RCDATA containers. Ordinary page text
+        # can contain decoded ``&lt;script&gt;`` (convert_charrefs=True); that
+        # must stay visible and must not be re-parsed as real markup.
+        if self._rawtext_depth and re.search(r"<[A-Za-z!?/]", data):
+            nested = _ScriptStyleStrippingTextExtractor()
+            nested.feed(data)
+            nested.close()
+            data = nested.text()
+            if not data:
+                return
         self._parts.append(data)
 
     def text(self) -> str:
