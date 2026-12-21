@@ -169,6 +169,10 @@ class CoSignedReceipt:
         return "present" if self.receiver_statement is not None else "absent"
 
     def pair_payload(self) -> dict[str, Any]:
+        # The key IDs are part of the counter-signed payload: without
+        # them, the envelope's signer labels would be covered by no
+        # signature, and a stored receipt could be relabelled with a
+        # different signer after the fact without any axis noticing.
         return {
             "gateway_statement_hash": sha256_hex(self.gateway_statement.to_dict()),
             "receiver_statement_hash": (
@@ -177,6 +181,8 @@ class CoSignedReceipt:
                 else None
             ),
             "receiver_statement_presence": self.receiver_statement_presence,
+            "gateway_key_id": self.gateway_key_id,
+            "receiver_key_id": self.receiver_key_id,
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -348,6 +354,26 @@ def verify_cosigned_receipt(
             AxisStatus.FAIL,
             "receiver statement is present but the receiver signature is "
             "missing; an unsigned statement attests nothing",
+        )
+    elif (
+        receiver_public_key_b64 is not None
+        and receiver_public_key_b64 == gateway_public_key_b64
+    ):
+        # Signer independence is the tier's whole point, and the builder
+        # enforces it (build_cosigned_receipt rejects equal keys) — the
+        # verifier must not be weaker than the builder. A receipt from a
+        # foreign or legacy builder, signed by one key in both roles,
+        # would otherwise report the receiver axis as a genuine pass
+        # because the signature does verify cryptographically. The axis
+        # FAILs instead: it is the receiver-signature axis that asserts
+        # independent attestation, so that is where non-independence is
+        # reported. The gateway axes are unaffected — the gateway really
+        # did sign — and the agreement axes below are still computed.
+        receiver_axis = AxisResult(
+            AxisStatus.FAIL,
+            "receiver public key is identical to the gateway public key: "
+            "signer independence is not established — Tier 2 requires the "
+            "receiver to attest with a key the gateway does not hold",
         )
     elif receiver_public_key_b64 is None:
         receiver_axis = AxisResult(
