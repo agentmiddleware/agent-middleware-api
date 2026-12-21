@@ -27,13 +27,12 @@ _SCRIPT_STYLE_END_TAG = re.compile(
     re.IGNORECASE,
 )
 
-# HTMLParser emits nested markup as character data inside these containers
-# (CDATA_CONTENT_ELEMENTS / RCDATA_CONTENT_ELEMENTS minus script/style, which
-# we skip entirely). Only re-extract data while inside one of them.
+# HTMLParser emits nested markup as character data inside these containers.
+# Hardcoded: HTMLParser.RCDATA_CONTENT_ELEMENTS is missing on Python
+# <=3.11.13, <=3.12.11, and <=3.13.5. script/style are skipped separately.
+# plaintext consumes the rest of the document, so an inner script is data.
 _RAWTEXT_OR_RCDATA_CONTAINERS = frozenset(
-    tag
-    for tag in HTMLParser.CDATA_CONTENT_ELEMENTS + HTMLParser.RCDATA_CONTENT_ELEMENTS
-    if tag not in ("script", "style")
+    {"iframe", "noembed", "noframes", "plaintext", "textarea", "title", "xmp"}
 )
 
 

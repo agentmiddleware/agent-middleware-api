@@ -155,6 +155,13 @@ def test_iframe_plain_text_still_extracted() -> None:
     assert _text(html) == "hello after"
 
 
+def test_script_inside_plaintext_does_not_leak() -> None:
+    # plaintext consumes the rest of the document as data, so the inner
+    # script is not a real tag unless we re-extract.
+    html = "<plaintext><script>LEAK</script>after"
+    assert _text(html) == "after"
+
+
 def test_bare_less_than_does_not_recurse() -> None:
     assert _text("a < b") == "a < b"
 
