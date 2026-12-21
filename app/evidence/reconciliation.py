@@ -235,6 +235,62 @@ class ProviderReadback(Protocol):
     def fetch_charges(self) -> list[ProviderChargeRecord]: ...
 
 
+# Fixed-point rendering is the ordinary provider spelling, but it costs
+# one character per power of ten. Amounts whose fixed-point form would
+# exceed this length render scientifically instead (see _render_amount).
+# The limit sits far above any plausible money string — the widest
+# legitimate rendering exercised in the tests is 30 characters — while
+# capping a single rendered amount at ~4 KB however extreme an exponent
+# a scaled read-back carries.
+_MAX_FIXED_POINT_AMOUNT_CHARS = 4096
+
+
+def _render_amount(amount: Decimal) -> str:
+    """Render an exact scaled amount as a provider amount string.
+
+    Fixed-point notation (``format(amount, "f")``) is the spelling
+    providers use for ordinary amounts, so it is kept whenever it is
+    short — read-back spellings like ``"5.000"`` must not change. But
+    fixed point spends one character per power of ten, and
+    :func:`_exact_product` deliberately admits exponents up to the
+    decimal module's own limits: a compact input like ``1e20000000``
+    scaled by ``1e20000000`` would render as a 40-million-character
+    string of zeros, and a larger one as a multi-gigabyte string whose
+    allocation raises ``MemoryError`` inside
+    :meth:`FakeProvider.fetch_charges` — escaping
+    :func:`run_reconciliation`, which converts only
+    :class:`ProviderUnavailableError` into verdicts. A fail-closed
+    module must not fail open at the rendering step.
+
+    The fixed-point length is therefore computed from the Decimal's
+    tuple — digit count plus the zeros the exponent implies — *before*
+    anything is rendered; measuring the rendered string would allocate
+    exactly the memory this guard exists to avoid. Past the limit the
+    amount renders in scientific notation instead: the same value,
+    exactly (:func:`_parse_amount` parses both spellings to the
+    identical Decimal), in a handful of characters — and a spelling
+    real providers themselves use for such amounts.
+    """
+    sign, digits, exponent = amount.as_tuple()
+    if not isinstance(exponent, int):
+        # Non-finite Decimals carry a string exponent marker instead.
+        # _parse_amount rejects non-finite amounts upstream, so this is
+        # unreachable for a parsed or exactly-multiplied amount; render
+        # scientifically rather than guess a length.
+        return format(amount, "e")
+    digit_count = len(digits)
+    if exponent >= 0:
+        fixed_length = digit_count + exponent
+    elif digit_count + exponent > 0:
+        fixed_length = digit_count + 1  # the digits plus the decimal point
+    else:
+        fixed_length = 2 - exponent  # "0.", the leading zeros, the digits
+    fixed_length += sign  # the "-" of a negative amount
+    if fixed_length <= _MAX_FIXED_POINT_AMOUNT_CHARS:
+        return format(amount, "f")
+    return format(amount, "e")
+
+
 class FakeProvider:
     """Deterministic in-memory provider for tests and offline runs.
 
@@ -277,7 +333,7 @@ class FakeProvider:
                 ProviderChargeRecord(
                     provider=record.provider,
                     provider_object_id=record.provider_object_id,
-                    amount=format(amount, "f"),
+                    amount=_render_amount(amount),
                     status=record.status,
                 )
             )
