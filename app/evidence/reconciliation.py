@@ -93,6 +93,24 @@ class Verdict(str, Enum):
 
 
 def _parse_amount(raw: str, *, field: str) -> Decimal:
+    """Parse an amount, which the module contract requires to be a
+    decimal *string*.
+
+    The type check is not pedantry: ``Decimal`` happily accepts floats
+    and bools, and both are silently wrong as money. A float is stored
+    as its binary expansion (``Decimal(0.1)`` is
+    0.1000000000000000055511151231257827…), so a charge read back as a
+    JSON number would be compared as that artifact instead of the
+    amount the provider meant; a bool is an int in disguise
+    (``Decimal(True)`` is 1). Either must be rejected here, before any
+    comparison, not discovered as a phantom mismatch downstream. Every
+    caller passes a field declared ``str`` (the two record types'
+    ``amount`` and ``FakeProvider``'s ``amount_scale``); nothing in the
+    module passes an already-parsed ``Decimal`` in, so non-strings are
+    rejected outright rather than accommodated.
+    """
+    if not isinstance(raw, str):
+        raise ValueError(f"{field} must be a decimal string, got {raw!r}")
     try:
         value = Decimal(raw)
     except InvalidOperation:
@@ -485,8 +503,8 @@ def reconcile_entries(
             # under the same provider name — cannot be classified either.
             # The provider's gateway entries already carry
             # provider_unknown; grading these records missing_at_gateway
-            # would claim no gateway entry exists, when the truth is the
-            # provider could not be read.
+            # would claim no charge-bearing gateway entry exists, when
+            # the truth is the provider could not be read.
             continue
         for record in records:
             if record.is_committed_charge:
@@ -499,7 +517,7 @@ def reconcile_entries(
                         provider_amount=record.amount,
                         detail=(
                             "provider books show a committed charge with no "
-                            "corresponding gateway ledger entry"
+                            "corresponding charge-bearing gateway ledger entry"
                         ),
                     )
                 )
@@ -654,6 +672,15 @@ def run_reconciliation(
     A provider that returns successfully — even with an empty ledger —
     counts as read: its gateway entries reconcile against that (empty)
     ledger, so a charge the provider never saw is ``missing_at_provider``.
+
+    A read-back whose records cannot be constructed at all — an adapter
+    building records inside ``fetch_charges`` from raw provider data hits
+    :func:`_parse_amount`'s ``ValueError`` on an amount that is not a
+    finite decimal string (a JSON number, a bool, a garbled spelling) —
+    is likewise not a faithful read-back. It fails closed the same way:
+    the provider is named unavailable and its entries grade
+    ``provider_unknown``, rather than the ``ValueError`` escaping and
+    killing a run whose other providers read fine.
     """
     records: list[ProviderChargeRecord] = []
     unavailable: list[str] = []
@@ -661,7 +688,7 @@ def run_reconciliation(
     for provider in providers:
         try:
             fetched = provider.fetch_charges()
-        except ProviderUnavailableError:
+        except (ProviderUnavailableError, ValueError):
             unavailable.append(provider.provider)
         else:
             providers_read_ok.append(provider.provider)
