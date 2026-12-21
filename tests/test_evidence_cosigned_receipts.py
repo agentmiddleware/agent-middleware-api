@@ -7,15 +7,23 @@ Cases map to evidence roadmap §2.2:
 (d) a legitimate gateway+receiver pair passes every axis — per axis, with
     no collapsed overall verdict anywhere in the report;
 (e) a receiver statement present with its signature stripped reports
-    presence ``present`` and fails the receiver-signature axis.
+    presence ``present`` and fails the receiver-signature axis;
+(f) relabelling a signer (key ID) after signing fails the gateway
+    counter-signature axis — the pair payload binds the key IDs;
+(g) a receipt signed by one key in both roles (hand-built; the builder
+    refuses) fails the receiver axis on signer independence, even though
+    every signature verifies cryptographically.
 """
 
 from __future__ import annotations
+
+import base64
 
 import pytest
 
 from app.evidence.cosigned_receipts import (
     AxisStatus,
+    CoSignedReceipt,
     EffectStatus,
     GatewayDecisionStatement,
     ReceiverOutcomeStatement,
@@ -24,6 +32,7 @@ from app.evidence.cosigned_receipts import (
     public_key_b64,
     verify_cosigned_receipt,
 )
+from app.services.signing_keys import canonical_json
 
 GATEWAY_KEY = generate_signing_key()
 RECEIVER_KEY = generate_signing_key()
@@ -193,3 +202,71 @@ def test_receiver_statement_present_but_unsigned_fails_receiver_axis():
     # covers the statement pair, not the receiver signature.
     assert report.gateway_signature.status is AxisStatus.PASS
     assert report.gateway_counter_signature.status is AxisStatus.PASS
+
+
+def test_tampered_gateway_key_id_fails_counter_signature_axis():
+    # (f) The envelope's key IDs are bound by the gateway
+    # counter-signature: relabelling the gateway signer after signing
+    # must fail the counter-signature axis. The gateway statement
+    # signature never covered the envelope labels, so it still passes —
+    # the pair payload is what binds them.
+    receipt = _pair()
+    receipt.gateway_key_id = "gw-key-attacker"
+    report = _verify(receipt)
+    assert report.gateway_counter_signature.status is AxisStatus.FAIL
+    assert report.gateway_signature.status is AxisStatus.PASS
+    assert report.receiver_signature.status is AxisStatus.PASS
+
+
+def test_tampered_receiver_key_id_fails_counter_signature_axis():
+    # (f, receiver side) The same binding covers the receiver's label.
+    receipt = _pair()
+    receipt.receiver_key_id = "rcv-key-attacker"
+    report = _verify(receipt)
+    assert report.gateway_counter_signature.status is AxisStatus.FAIL
+    assert report.receiver_signature.status is AxisStatus.PASS
+
+
+def _hand_built_same_key_receipt() -> CoSignedReceipt:
+    """A receipt signed by ONE key in both roles, assembled by hand.
+
+    build_cosigned_receipt refuses to build this; a foreign or legacy
+    builder might not. The verifier is the last line of defence.
+    """
+
+    def sign(payload) -> str:
+        return base64.b64encode(
+            GATEWAY_KEY.sign(canonical_json(payload).encode())
+        ).decode()
+
+    gateway = _gateway()
+    receiver = _receiver()
+    receipt = CoSignedReceipt(
+        gateway_statement=gateway,
+        gateway_signature=sign(gateway.to_dict()),
+        gateway_key_id="gw-key-1",
+        receiver_statement=receiver,
+        receiver_signature=sign(receiver.to_dict()),
+        receiver_key_id="gw-key-1",
+        pair_signature="",
+    )
+    receipt.pair_signature = sign(receipt.pair_payload())
+    return receipt
+
+
+def test_verifier_fails_receiver_axis_when_both_roles_share_one_key():
+    # (g) Every signature on this receipt verifies cryptographically.
+    # The failure must come from signer independence: the receiver axis
+    # must not PASS when the "receiver" key is the gateway's own key,
+    # because then the effect is attested by the gateway alone whatever
+    # the envelope claims.
+    receipt = _hand_built_same_key_receipt()
+    report = verify_cosigned_receipt(
+        receipt,
+        gateway_public_key_b64=public_key_b64(GATEWAY_KEY),
+        receiver_public_key_b64=public_key_b64(GATEWAY_KEY),
+    )
+    assert report.gateway_signature.status is AxisStatus.PASS
+    assert report.gateway_counter_signature.status is AxisStatus.PASS
+    assert report.receiver_signature.status is AxisStatus.FAIL
+    assert "independence" in report.receiver_signature.detail
