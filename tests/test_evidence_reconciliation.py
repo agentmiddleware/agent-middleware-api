@@ -10,6 +10,8 @@ silent match.
 
 from __future__ import annotations
 
+import pytest
+
 from app.evidence.reconciliation import (
     ChargeState,
     FakeProvider,
@@ -165,6 +167,40 @@ def test_provider_record_not_a_committed_charge_is_missing_at_provider():
     report = reconcile_entries(entries, records)
     assert [v.verdict for v in report.verdicts] == [Verdict.MISSING_AT_PROVIDER]
     assert "failed" in report.verdicts[0].detail
+
+
+def test_empty_readback_grades_missing_at_provider_not_unknown():
+    """A provider that successfully returns an EMPTY ledger has been read:
+    a gateway charge against it is missing_at_provider, not
+    provider_unknown. Only a provider that supplied no read-back at all —
+    or one whose read-back failed — is unknown."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    provider = FakeProvider("stripe", [])
+    report = run_reconciliation(entries, [provider])
+    assert [v.verdict for v in report.verdicts] == [Verdict.MISSING_AT_PROVIDER]
+    assert report.providers_unavailable == ()
+
+
+def test_non_finite_amounts_are_rejected_at_construction():
+    """Decimal accepts "Infinity"/"NaN" spellings, but neither is a charge
+    amount: two "Infinity" records would grade matched, and money must
+    never be non-finite. Construction must reject them with ValueError."""
+    with pytest.raises(ValueError, match="finite"):
+        _gateway("rk-hash-1", "pi_1", "Infinity")
+    with pytest.raises(ValueError, match="finite"):
+        _provider_record("pi_1", "Infinity")
+    with pytest.raises(ValueError, match="finite"):
+        _provider_record("pi_1", "NaN")
+
+
+def test_signaling_nan_amount_is_rejected_at_construction():
+    """A signaling NaN parses via Decimal but raises InvalidOperation on
+    comparison — mid-run, after verdicts have started. It must be rejected
+    at construction like every other non-finite amount."""
+    with pytest.raises(ValueError, match="finite"):
+        _gateway("rk-hash-1", "pi_1", "sNaN")
+    with pytest.raises(ValueError, match="finite"):
+        _provider_record("pi_1", "sNaN")
 
 
 def test_non_charge_gateway_entries_are_skipped_not_matched():
