@@ -1,0 +1,436 @@
+"""Tier-1 provider-truth reconciliation — Phase 0.3 of the evidence roadmap.
+
+The gateway's own ledger is one system of record; a provider's books are a
+second, independent one. Tier 1 compares the two, per charged entry, and
+reports where they disagree. It exists because every client-side budget or
+debit ledger ultimately trusts provider-reported usage (the Token Budgets
+catalog's charge-truthfulness assumption, A7): a provider that under-reports
+by a factor of two makes a correct gateway ledger look wrong — or, read the
+other way, lets overspend pass undetected — unless something reconciles the
+gateway's record against the provider's after the fact.
+
+Design rules, mirroring the rest of the evidence package:
+
+- **Per-entry verdicts, never a global pass.** Each gateway charge and each
+  unmatched provider charge gets its own verdict. The roll-up is counts,
+  not a boolean: a report in which 99 entries match and 1 does not is a
+  report about that 1 entry, not a green checkmark.
+- **Fail closed on the unknown.** A provider whose read-back is missing or
+  unavailable yields ``provider_unknown`` verdicts. An exception from a
+  provider is never swallowed into ``matched``.
+- **Amounts are strings, compared as ``Decimal``.** Money travels as
+  strings throughout this codebase (see ``app.services.signing_keys``);
+  comparison parses both sides to ``Decimal`` so ``"1.0"`` and ``"1.00"``
+  are the same amount and no float ever touches a charge.
+
+This module is additive: it is not wired into the gateway invoke hot path,
+and it performs **no live provider calls**. Read-back arrives through the
+:class:`ProviderReadback` interface; the only implementation shipped here
+is the deterministic :class:`FakeProvider` used by tests and offline runs.
+Reading real provider books is a separate, gated staging activity.
+
+What Tier 1 does *not* establish: anything about tool effects that have no
+provider ledger. A charge that exists in a provider's books is evidence the
+charge happened; the absence of a ledger entry for a non-charge effect is
+not evidence about that effect at all.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from enum import Enum
+from typing import Iterable, Protocol, runtime_checkable
+
+
+class ChargeState(str, Enum):
+    """Charge state of a gateway ledger entry.
+
+    Values mirror ``app.evidence.decision_log.ChargeState`` (Phase 0) so a
+    decision-log record and a ledger entry interconvert by value; the enum
+    is redeclared here so this module stands alone on main before the
+    decision log lands.
+    """
+
+    NOT_CHARGED = "not_charged"
+    CHARGED = "charged"
+    REFUNDED = "refunded"
+    CHARGE_RETAINED = "charge_retained"
+    UNKNOWN = "unknown"
+
+
+#: Charge states that assert money moved and therefore must reconcile
+#: against the provider's books.
+CHARGE_BEARING_STATES = frozenset({ChargeState.CHARGED, ChargeState.CHARGE_RETAINED})
+
+
+class ProviderChargeStatus(str, Enum):
+    """Status of a charge as the *provider* reports it."""
+
+    CHARGED = "charged"
+    REFUNDED = "refunded"
+    FAILED = "failed"
+    PENDING = "pending"
+
+
+class Verdict(str, Enum):
+    """Per-entry reconciliation verdict. There is deliberately no aggregate
+    verdict: see the module docstring."""
+
+    MATCHED = "matched"
+    AMOUNT_MISMATCH = "amount_mismatch"
+    MISSING_AT_PROVIDER = "missing_at_provider"
+    MISSING_AT_GATEWAY = "missing_at_gateway"
+    PROVIDER_UNKNOWN = "provider_unknown"
+
+
+def _parse_amount(raw: str, *, field: str) -> Decimal:
+    try:
+        return Decimal(raw)
+    except InvalidOperation:
+        raise ValueError(f"{field} must be a decimal string, got {raw!r}") from None
+
+
+@dataclass(frozen=True)
+class GatewayLedgerEntry:
+    """One charge-bearing line from the gateway's ledger.
+
+    ``request_key_hash`` is a hash of the caller's request (idempotency)
+    key; the raw key is never stored. ``provider_object_id`` is the
+    provider's own identifier for the charge (e.g. a payment intent id)
+    when the gateway knows it; matching is impossible without it, and an
+    entry that lacks one reconciles to ``provider_unknown``, not to a
+    guess. ``amount`` is a decimal string.
+    """
+
+    request_key_hash: str
+    tool: str
+    provider: str
+    amount: str
+    charge_state: ChargeState
+    provider_object_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _parse_amount(self.amount, field="amount")
+
+    @property
+    def amount_decimal(self) -> Decimal:
+        return Decimal(self.amount)
+
+    @property
+    def is_charge_bearing(self) -> bool:
+        return self.charge_state in CHARGE_BEARING_STATES
+
+
+@dataclass(frozen=True)
+class ProviderChargeRecord:
+    """One charge as read back from a provider's books.
+
+    ``amount`` is a decimal string, exactly as reported; reconciliation —
+    not the provider adapter — owns the comparison, so an adapter must not
+    "helpfully" normalise amounts before handing records over.
+    """
+
+    provider: str
+    provider_object_id: str
+    amount: str
+    status: ProviderChargeStatus
+
+    def __post_init__(self) -> None:
+        _parse_amount(self.amount, field="amount")
+
+    @property
+    def amount_decimal(self) -> Decimal:
+        return Decimal(self.amount)
+
+    @property
+    def is_committed_charge(self) -> bool:
+        return self.status is ProviderChargeStatus.CHARGED
+
+
+class ProviderUnavailableError(Exception):
+    """A provider read-back could not be obtained at all.
+
+    Adapters raise this (and only this) for unavailability; reconciliation
+    converts it into ``provider_unknown`` verdicts for that provider's
+    entries. Any other exception is a bug and propagates.
+    """
+
+
+@runtime_checkable
+class ProviderReadback(Protocol):
+    """Read-back interface for one provider's books.
+
+    Implementations return the provider's charge records for the window
+    being reconciled, or raise :class:`ProviderUnavailableError`. They
+    must not filter, aggregate, or correct the provider's amounts.
+    """
+
+    provider: str
+
+    def fetch_charges(self) -> list[ProviderChargeRecord]: ...
+
+
+class FakeProvider:
+    """Deterministic in-memory provider for tests and offline runs.
+
+    ``amount_scale`` multiplies every reported amount on read-back. It
+    exists to simulate a provider that systematically mis-reports usage —
+    e.g. ``amount_scale="0.5"`` is the Token Budgets A7 shape, a provider
+    under-reporting by a factor of two — without any live provider call.
+    ``available=False`` makes :meth:`fetch_charges` raise
+    :class:`ProviderUnavailableError`, simulating an unreachable provider.
+    """
+
+    def __init__(
+        self,
+        provider: str,
+        records: Iterable[ProviderChargeRecord] = (),
+        *,
+        available: bool = True,
+        amount_scale: str | None = None,
+    ) -> None:
+        self.provider = provider
+        self._records = list(records)
+        self._available = available
+        self._amount_scale = (
+            _parse_amount(amount_scale, field="amount_scale")
+            if amount_scale is not None
+            else None
+        )
+
+    def fetch_charges(self) -> list[ProviderChargeRecord]:
+        if not self._available:
+            raise ProviderUnavailableError(
+                f"fake provider {self.provider!r} is configured unavailable"
+            )
+        if self._amount_scale is None:
+            return list(self._records)
+        scaled: list[ProviderChargeRecord] = []
+        for record in self._records:
+            amount = record.amount_decimal * self._amount_scale
+            scaled.append(
+                ProviderChargeRecord(
+                    provider=record.provider,
+                    provider_object_id=record.provider_object_id,
+                    amount=format(amount, "f"),
+                    status=record.status,
+                )
+            )
+        return scaled
+
+
+@dataclass(frozen=True)
+class EntryVerdict:
+    """The reconciliation verdict for exactly one entry.
+
+    Exactly one side may be absent: a ``missing_at_gateway`` verdict is
+    about a provider charge (``request_key_hash`` is ``None``), and a
+    ``missing_at_provider`` / ``provider_unknown`` verdict is about a
+    gateway entry (``provider_amount`` is ``None``).
+    """
+
+    verdict: Verdict
+    provider: str
+    detail: str
+    request_key_hash: str | None = None
+    provider_object_id: str | None = None
+    gateway_amount: str | None = None
+    provider_amount: str | None = None
+
+
+@dataclass(frozen=True)
+class ReconciliationReport:
+    """All per-entry verdicts from one reconciliation run, plus counts.
+
+    There is no ``passed`` / ``ok`` field, by design. Consumers read the
+    roll-up counts and the individual verdicts; nothing in this report
+    certifies the run as a whole.
+    """
+
+    verdicts: tuple[EntryVerdict, ...]
+    non_charge_entries_skipped: int = 0
+    providers_unavailable: tuple[str, ...] = ()
+
+    def rollup(self) -> dict:
+        """Count verdicts by verdict kind and by provider."""
+        by_verdict: dict[str, int] = {}
+        by_provider: dict[str, dict[str, int]] = {}
+        for entry in self.verdicts:
+            by_verdict[entry.verdict.value] = by_verdict.get(entry.verdict.value, 0) + 1
+            per_provider = by_provider.setdefault(entry.provider, {})
+            per_provider[entry.verdict.value] = (
+                per_provider.get(entry.verdict.value, 0) + 1
+            )
+        return {
+            "total_verdicts": len(self.verdicts),
+            "by_verdict": by_verdict,
+            "by_provider": by_provider,
+            "non_charge_entries_skipped": self.non_charge_entries_skipped,
+            "providers_unavailable": list(self.providers_unavailable),
+        }
+
+    def verdicts_for(self, verdict: Verdict) -> list[EntryVerdict]:
+        return [entry for entry in self.verdicts if entry.verdict is verdict]
+
+
+def reconcile_entries(
+    gateway_entries: Iterable[GatewayLedgerEntry],
+    provider_records: Iterable[ProviderChargeRecord],
+    *,
+    unavailable_providers: Iterable[str] = (),
+) -> ReconciliationReport:
+    """Reconcile gateway ledger entries against provider read-back records.
+
+    Matching is by ``(provider, provider_object_id)`` — the provider's own
+    identifier is the only join key that cannot silently pair two different
+    charges. A gateway entry with no provider object id, or whose provider
+    supplied no read-back, reconciles to ``provider_unknown``. Provider
+    charge records left unmatched after every gateway entry is processed
+    are ``missing_at_gateway`` — including a second provider record with
+    the same object id as a matched one, which is what a duplicated charge
+    looks like in provider books.
+    """
+    unavailable = set(unavailable_providers)
+    records_by_key: dict[tuple[str, str], list[ProviderChargeRecord]] = {}
+    providers_seen: set[str] = set()
+    for record in provider_records:
+        providers_seen.add(record.provider)
+        records_by_key.setdefault(
+            (record.provider, record.provider_object_id), []
+        ).append(record)
+
+    verdicts: list[EntryVerdict] = []
+    skipped = 0
+    for entry in gateway_entries:
+        if not entry.is_charge_bearing:
+            skipped += 1
+            continue
+        verdicts.append(
+            _reconcile_gateway_entry(
+                entry,
+                records_by_key,
+                providers_seen=providers_seen,
+                unavailable=unavailable,
+            )
+        )
+
+    for (provider, object_id), records in records_by_key.items():
+        for record in records:
+            if record.is_committed_charge:
+                verdicts.append(
+                    EntryVerdict(
+                        verdict=Verdict.MISSING_AT_GATEWAY,
+                        provider=provider,
+                        request_key_hash=None,
+                        provider_object_id=object_id,
+                        provider_amount=record.amount,
+                        detail=(
+                            "provider books show a committed charge with no "
+                            "corresponding gateway ledger entry"
+                        ),
+                    )
+                )
+
+    return ReconciliationReport(
+        verdicts=tuple(verdicts),
+        non_charge_entries_skipped=skipped,
+        providers_unavailable=tuple(sorted(unavailable)),
+    )
+
+
+def _reconcile_gateway_entry(
+    entry: GatewayLedgerEntry,
+    records_by_key: dict[tuple[str, str], list[ProviderChargeRecord]],
+    *,
+    providers_seen: set[str],
+    unavailable: set[str],
+) -> EntryVerdict:
+    base = {
+        "provider": entry.provider,
+        "request_key_hash": entry.request_key_hash,
+        "provider_object_id": entry.provider_object_id,
+        "gateway_amount": entry.amount,
+    }
+    if entry.provider in unavailable:
+        return EntryVerdict(
+            verdict=Verdict.PROVIDER_UNKNOWN,
+            detail="provider read-back was unavailable; the charge is unverified, not matched",
+            **base,
+        )
+    if entry.provider_object_id is None:
+        return EntryVerdict(
+            verdict=Verdict.PROVIDER_UNKNOWN,
+            detail=(
+                "gateway entry carries no provider object id, so it cannot "
+                "be joined to provider books; the charge is unverified, not matched"
+            ),
+            **base,
+        )
+    if entry.provider not in providers_seen:
+        return EntryVerdict(
+            verdict=Verdict.PROVIDER_UNKNOWN,
+            detail="no read-back records were supplied for this provider",
+            **base,
+        )
+    candidates = records_by_key.get((entry.provider, entry.provider_object_id))
+    if not candidates:
+        return EntryVerdict(
+            verdict=Verdict.MISSING_AT_PROVIDER,
+            detail="provider books contain no record with this object id",
+            **base,
+        )
+    record = candidates.pop(0)
+    if not candidates:
+        del records_by_key[(entry.provider, entry.provider_object_id)]
+    if not record.is_committed_charge:
+        return EntryVerdict(
+            verdict=Verdict.MISSING_AT_PROVIDER,
+            provider_amount=record.amount,
+            detail=(
+                f"provider record exists but its status is {record.status.value}, "
+                "not a committed charge"
+            ),
+            **base,
+        )
+    if record.amount_decimal != entry.amount_decimal:
+        return EntryVerdict(
+            verdict=Verdict.AMOUNT_MISMATCH,
+            provider_amount=record.amount,
+            detail=(
+                f"provider reports {record.amount} for a charge the gateway "
+                f"ledger records as {entry.amount}"
+            ),
+            **base,
+        )
+    return EntryVerdict(
+        verdict=Verdict.MATCHED,
+        provider_amount=record.amount,
+        detail="gateway ledger and provider books agree on this charge",
+        **base,
+    )
+
+
+def run_reconciliation(
+    gateway_entries: Iterable[GatewayLedgerEntry],
+    providers: Iterable[ProviderReadback],
+) -> ReconciliationReport:
+    """Fetch read-backs from each provider and reconcile against them.
+
+    A provider that raises :class:`ProviderUnavailableError` contributes
+    no records and is named in the report's ``providers_unavailable``; its
+    gateway entries reconcile to ``provider_unknown``. The failure is
+    surfaced as data — never raised away, and never converted into a match.
+    """
+    records: list[ProviderChargeRecord] = []
+    unavailable: list[str] = []
+    for provider in providers:
+        try:
+            records.extend(provider.fetch_charges())
+        except ProviderUnavailableError:
+            unavailable.append(provider.provider)
+    return reconcile_entries(
+        gateway_entries,
+        records,
+        unavailable_providers=unavailable,
+    )
