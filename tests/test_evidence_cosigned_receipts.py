@@ -5,7 +5,9 @@ Cases map to evidence roadmap §2.2:
 (b) a genuine receiver statement attached to a different request key fails;
 (c) an absent receiver statement is surfaced as ``absent``, never a pass;
 (d) a legitimate gateway+receiver pair passes every axis — per axis, with
-    no collapsed overall verdict anywhere in the report.
+    no collapsed overall verdict anywhere in the report;
+(e) a receiver statement present with its signature stripped reports
+    presence ``present`` and fails the receiver-signature axis.
 """
 
 from __future__ import annotations
@@ -167,3 +169,27 @@ def test_same_key_for_gateway_and_receiver_is_rejected():
             receiver_private_key=GATEWAY_KEY,
             receiver_key_id="gw-key-1",
         )
+
+
+def test_receiver_statement_present_but_unsigned_fails_receiver_axis():
+    # (e) Stripped-signature variant of (c): a receiver statement WAS
+    # issued, but its signature is missing (stripped in transit/storage).
+    # Presence must stay "present" — the statement exists — and the
+    # receiver axis must FAIL naming the missing signature, not collapse
+    # into the absent case (which would also skip the agreement axes).
+    receipt = _pair()
+    receipt.receiver_signature = None
+    report = _verify(receipt)
+    assert report.receiver_statement_presence == "present"
+    assert report.receiver_signature.status is AxisStatus.FAIL
+    assert "signature" in report.receiver_signature.detail
+    assert "missing" in report.receiver_signature.detail
+    # The statement itself is still comparable: the agreement axes are
+    # computed from it, not skipped as not_checked.
+    assert report.agreement_request_key_hash.status is AxisStatus.PASS
+    assert report.agreement_amount.status is AxisStatus.PASS
+    assert report.agreement_provider_object_id.status is AxisStatus.PASS
+    # The gateway side is untouched by the strip: the counter-signature
+    # covers the statement pair, not the receiver signature.
+    assert report.gateway_signature.status is AxisStatus.PASS
+    assert report.gateway_counter_signature.status is AxisStatus.PASS
