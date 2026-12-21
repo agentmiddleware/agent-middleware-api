@@ -307,3 +307,107 @@ def test_exact_pair_wins_over_earlier_unmatched_entry():
         Verdict.MISSING_AT_PROVIDER,
         Verdict.MATCHED,
     ]
+
+
+@pytest.mark.parametrize(
+    "status", [ProviderChargeStatus.PENDING, ProviderChargeStatus.FAILED]
+)
+@pytest.mark.parametrize("noncommitted_first", [True, False])
+def test_remainder_classification_prefers_committed_candidate(
+    status, noncommitted_first
+):
+    """Remainder classification must not depend on read-back order either.
+
+    Round 3 made exact pairs order-invariant, but when no exact pair
+    exists under a key the remainder path popped candidates positionally:
+    gateway 10 against [PENDING 10, CHARGED 20] graded
+    missing_at_provider + missing_at_gateway, while the reversed order
+    graded amount_mismatch only — identical books, different verdicts.
+    The committed candidate is the record the provider's books actually
+    assert, so classification prefers it in both orders."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10")]
+    noncommitted = _provider_record("pi_1", "10", status=status)
+    committed = _provider_record("pi_1", "20")
+    records = (
+        [noncommitted, committed] if noncommitted_first else [committed, noncommitted]
+    )
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+    assert report.verdicts[0].provider_amount == "20"
+
+
+def test_scaling_underflow_never_grades_matched():
+    """A product below the default context's Emin underflowed to exactly
+    zero, so a provider amount of 1e-999999 scaled by 1e-999999 graded
+    matched against a gateway amount of "0" — the silent-match failure
+    exact scaling exists to prevent. The widened exponent range keeps
+    the product exact, and it is not zero."""
+    entries = [_gateway("rk-hash-1", "pi_1", "0")]
+    provider = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", "1e-999999")],
+        amount_scale="1e-999999",
+    )
+    report = run_reconciliation(entries, [provider])
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+    assert report.verdicts[0].provider_amount != "0"
+
+
+def test_scaling_overflow_produces_a_verdict_not_an_exception():
+    """A product above the default context's Emax raised decimal.Overflow
+    out of fetch_charges, escaping run_reconciliation and killing the run.
+    With the exponent range widened to the decimal module's limits the
+    product is exact and classifies normally."""
+    entries = [_gateway("rk-hash-1", "pi_1", "1")]
+    provider = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", "1e999999")],
+        amount_scale="1e999999",
+    )
+    report = run_reconciliation(entries, [provider])
+    assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+
+
+def test_scaling_beyond_the_representable_range_fails_closed():
+    """The widened context still has the decimal module's own limits: a
+    product beyond them must fail closed as provider_unknown — never
+    raise out of the run, and never round or underflow into a match."""
+    from decimal import MAX_EMAX, MIN_EMIN
+
+    entries = [_gateway("rk-hash-1", "pi_1", "1")]
+    huge = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", f"1e{MAX_EMAX}")],
+        amount_scale=f"1e{MAX_EMAX}",
+    )
+    report = run_reconciliation(entries, [huge])
+    assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+    assert report.providers_unavailable == ("stripe",)
+
+    entries = [_gateway("rk-hash-1", "pi_1", "0")]
+    tiny = FakeProvider(
+        "stripe",
+        [_provider_record("pi_1", f"1e{MIN_EMIN}")],
+        amount_scale=f"1e{MIN_EMIN}",
+    )
+    report = run_reconciliation(entries, [tiny])
+    assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+    assert report.providers_unavailable == ("stripe",)
+
+
+@pytest.mark.parametrize("down_first", [True, False])
+def test_unavailable_provider_records_are_not_orphans(down_first):
+    """Two read-back objects under one provider name — one raising, one
+    returning records: the provider is unavailable, so its gateway
+    entries grade provider_unknown, and its committed records must NOT
+    also grade missing_at_gateway. That verdict's detail claims no
+    gateway entry exists; here one does — the truth is the provider
+    could not be read, which provider_unknown already says."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    down = FakeProvider("stripe", available=False)
+    up = FakeProvider("stripe", [_provider_record("pi_1", "10.00")])
+    providers = [down, up] if down_first else [up, down]
+    report = run_reconciliation(entries, providers)
+    assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+    assert report.verdicts_for(Verdict.MISSING_AT_GATEWAY) == []
+    assert report.providers_unavailable == ("stripe",)
