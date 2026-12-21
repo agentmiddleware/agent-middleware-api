@@ -1,6 +1,7 @@
 # Evidence Roadmap — Phase 0 / Tier-2 Slice Status
 > **Capability-freeze exception (AGENTS.md).** This work is measurement instrumentation for the founder-directed AMW evidence roadmap (2026-12-14), not a new customer-facing capability: it adds no production code path, no API surface, and no customer workflow. Its purpose is to produce the evidence — permit-enforcement measurements, provider-truth reconciliation, receipt verification semantics — that design partners and diligence reviewers have asked AMW to substantiate before any claim is made on the strength of the existing mechanisms. It is maintained under the roadmap's claim ladder: nothing in this package may be cited publicly until the gated staging measurements behind it have run. Approved: Christopher Sellers, founder, 2026-12-21.
 
+
 Companion to [evidence-roadmap-2026-12-14.md](evidence-roadmap-2026-12-14.md).
 This page records what the first implementation slice actually ships, and —
 per the roadmap's claim ladder (§5) — what it does **not** entitle AMW to
@@ -12,12 +13,14 @@ claim.
 |---|---|
 | Phase 0.1 — Permit decision log | **Module only** (`app/evidence/decision_log.py`): structured record type (permit, tool, request-key hash, decision, namespaced `reason_code`, `charge_state`, `retry`, `replayed`, spend before/after, permit expiry, payload hash, trace ID), JSONL + in-memory writers, roll-up by decision / reason code / charge state. `outcome.delivery_uncertain` is distinguishable from retryable denials by its fields alone (`charge_retained` + `retry=never`, enforced at construction). **Not wired into the invoke hot path.** |
 | Phase 2.1 — Tier labeling | The trust ladder is documented in the roadmap; code implements Tier 2 only, as a prototype. Tier 0 remains the live receipt. |
-| Phase 2.2 — Receiver co-signed receipt prototype | **Prototype** (`app/evidence/cosigned_receipts.py`): receiver outcome statement (tool, request-key hash, provider, provider object ID, amount, effect status, timestamp), signed by a receiver key that must differ from the gateway key; gateway counter-signature over the pair; `receiver_statement_presence` is a first-class field with an explicit `absent` state. Offline verifier reports each axis separately (gateway signature, receiver signature, counter-signature, agreement on key hash / amount / provider object ID) and carries the claim-boundary note verbatim. |
+| Phase 2.2 — Receiver co-signed receipt prototype | **Prototype** (`app/evidence/cosigned_receipts.py`): receiver outcome statement (tool, request-key hash, provider, provider object ID, amount, effect status, timestamp), signed by a receiver key that must differ from the gateway key; gateway counter-signature over the pair; `receiver_statement_presence` is a first-class field with an explicit `absent` state. Offline verifier reports each axis separately (gateway signature, receiver signature, counter-signature, agreement on key hash / amount / provider object ID, and effect status against the gateway decision) and carries the claim-boundary note verbatim. |
 | Phase 0.2 — Receipt → trace integrity (PR #874 gap) | **Not in this slice.** Still Christopher's fix-or-waive decision. |
 | Phase 0.3 — Provider-truth reconciliation | **Not in this slice.** Tier 1 remains unbuilt; Tier 2's compromised-receiver case depends on it (see roadmap §2.2). |
 | Phase 1A — Permits battery | **Not run.** The decision log is its instrumentation prerequisite, nothing more. |
 
 Verifier presence semantics (fix round 1, Bugbot Medium on PR #877): `receiver_statement_presence` is `present` whenever a receiver statement exists — including when its signature is missing, in which case the receiver-signature axis FAILs naming the missing signature and the agreement axes are still computed from the statement; `absent` is reserved for no statement at all (receiver axis `absent`, agreement axes `not_checked`).
+
+Verifier semantics (fix round 3, independent second-opinion review on PR #877): the verifier also checks the receiver's `effect_status` against the gateway's `decision` (`agreement_effect_status` — PASS only for allow+`committed` or non-allow+`not_committed`, FAIL otherwise, `not_checked` when no receiver statement exists), and the report's `to_dict()` surfaces `gateway_decision` and `receiver_effect_status` next to the axes; agreement axes report `not_checked`, not a vacuous PASS, when both statements omit the field; `PermitDecisionRecord.from_dict` parses `replayed` strictly (a non-boolean value raises rather than coercing, so hand-edited JSONL cannot silently inflate replay counts).
 
 ## Claim ladder — what this slice unlocks
 
