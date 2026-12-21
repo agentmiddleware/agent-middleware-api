@@ -333,7 +333,10 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        # Pull from AWS Public ECR mirror of the official image so shared
+        # GitHub runners are not subject to unauthenticated Docker Hub rate
+        # limits (SEL-849: auth required / 429 before any test runs).
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -524,7 +527,9 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16-alpine
+        # Same official postgres image via Public ECR (SEL-849); keep alpine
+        # variant for the lighter concurrency job.
+        image: public.ecr.aws/docker/library/postgres:16-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
