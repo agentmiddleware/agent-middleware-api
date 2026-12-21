@@ -143,3 +143,31 @@ def test_jsonl_round_trip(tmp_path):
     assert loaded[0].reason_code == "permit.allowed"
     assert loaded[1].is_delivery_uncertain is True
     assert loaded[1].trace_id == "trace-1"
+
+
+def test_from_dict_rejects_non_boolean_replayed():
+    # Hand-edited JSONL is an expected input for a measurement log, and
+    # bool("false") is True: a loose coercion here silently flips a
+    # measured field and inflates the replay count in the roll-up.
+    data = _record().to_dict()
+    data["replayed"] = "false"
+    with pytest.raises(ValueError, match="replayed"):
+        PermitDecisionRecord.from_dict(data)
+    data["replayed"] = "true"
+    with pytest.raises(ValueError, match="replayed"):
+        PermitDecisionRecord.from_dict(data)
+    data["replayed"] = 1
+    with pytest.raises(ValueError, match="replayed"):
+        PermitDecisionRecord.from_dict(data)
+
+
+@pytest.mark.parametrize("value,expected", [(True, True), (False, False)])
+def test_from_dict_parses_boolean_replayed_faithfully(value, expected):
+    data = _record(replayed=value).to_dict()
+    assert PermitDecisionRecord.from_dict(data).replayed is expected
+
+
+def test_from_dict_missing_replayed_defaults_to_false():
+    data = _record().to_dict()
+    del data["replayed"]
+    assert PermitDecisionRecord.from_dict(data).replayed is False
