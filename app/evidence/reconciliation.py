@@ -86,9 +86,12 @@ class Verdict(str, Enum):
 
 def _parse_amount(raw: str, *, field: str) -> Decimal:
     try:
-        return Decimal(raw)
+        value = Decimal(raw)
     except InvalidOperation:
         raise ValueError(f"{field} must be a decimal string, got {raw!r}") from None
+    if not value.is_finite():
+        raise ValueError(f"{field} must be a finite decimal string, got {raw!r}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -279,13 +282,16 @@ def reconcile_entries(
     provider_records: Iterable[ProviderChargeRecord],
     *,
     unavailable_providers: Iterable[str] = (),
+    providers_read_ok: Iterable[str] = (),
 ) -> ReconciliationReport:
     """Reconcile gateway ledger entries against provider read-back records.
 
     Matching is by ``(provider, provider_object_id)`` — the provider's own
     identifier is the only join key that cannot silently pair two different
     charges. A gateway entry with no provider object id, or whose provider
-    supplied no read-back, reconciles to ``provider_unknown``. Provider
+    supplied no read-back, reconciles to ``provider_unknown``; a provider
+    named in ``providers_read_ok`` supplied a read-back even when it
+    returned zero records. Provider
     charge records left unmatched after every gateway entry is processed
     are ``missing_at_gateway`` — including a second provider record with
     the same object id as a matched one, which is what a duplicated charge
@@ -293,7 +299,12 @@ def reconcile_entries(
     """
     unavailable = set(unavailable_providers)
     records_by_key: dict[tuple[str, str], list[ProviderChargeRecord]] = {}
-    providers_seen: set[str] = set()
+    # A provider counts as seen when its read-back succeeded — including a
+    # successful EMPTY read-back, which contributes no records. Deriving
+    # "seen" from the records alone would grade every charge against an
+    # empty-but-read provider as provider_unknown instead of
+    # missing_at_provider.
+    providers_seen: set[str] = set(providers_read_ok)
     for record in provider_records:
         providers_seen.add(record.provider)
         records_by_key.setdefault(
@@ -421,16 +432,24 @@ def run_reconciliation(
     no records and is named in the report's ``providers_unavailable``; its
     gateway entries reconcile to ``provider_unknown``. The failure is
     surfaced as data — never raised away, and never converted into a match.
+    A provider that returns successfully — even with an empty ledger —
+    counts as read: its gateway entries reconcile against that (empty)
+    ledger, so a charge the provider never saw is ``missing_at_provider``.
     """
     records: list[ProviderChargeRecord] = []
     unavailable: list[str] = []
+    providers_read_ok: list[str] = []
     for provider in providers:
         try:
-            records.extend(provider.fetch_charges())
+            fetched = provider.fetch_charges()
         except ProviderUnavailableError:
             unavailable.append(provider.provider)
+        else:
+            providers_read_ok.append(provider.provider)
+            records.extend(fetched)
     return reconcile_entries(
         gateway_entries,
         records,
         unavailable_providers=unavailable,
+        providers_read_ok=providers_read_ok,
     )
