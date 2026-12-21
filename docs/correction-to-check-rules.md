@@ -113,6 +113,37 @@ a cleanup.
 Required since 2026-12-12: both one-line changes landed — `PGH003` in
 `ruff.toml` and `enable_error_code = ignore-without-code` in `mypy.ini`.
 
+## Rule 4 — a `# noqa: BLE001` broad catch must log or re-raise
+
+Required since 2026-12-14 (Christopher's approval): CI runs
+`scripts/check_noqa_log_or_raise.py --strict` beside the Rule 2 step
+in the lint job, so a silent noqa'd catch blocks the merge.
+
+Check: `scripts/check_noqa_log_or_raise.py` (AST; tests in
+`tests/test_check_noqa_log_or_raise.py`). A broad handler that Rule 1
+has already exempted via `# noqa: BLE001` must still do something
+observable: call the module logger (or a same-module logging helper),
+re-raise, return a typed result, hand the exception to a readable
+sink (`set_exception`, an errors/warnings list append), or bump a
+metrics counter. A body that only assigns, passes, or continues is a
+finding. Two sites whose observability lives downstream carry the
+[rule4-accepted] marker in their noqa reason instead
+(`app/policy/jev_guard.py`, `app/main.py`): the marker is valid only
+when the reason says where the trace lives.
+
+Why: Rule 1 enforces the breadth half of the standing "never swallow
+silently" correction; the `noqa` makes a handler compliant regardless
+of whether it logs. PR #874's `invoke_trace_scope()` was the proof:
+fully `noqa`-compliant, body was two assignments, caught only by a
+human read (fixed in that PR with a warning log).
+
+Graduation census (post-#874 main, 2026-12-14): 98 in-scope handlers,
+28 silent under the unrefined checker — 11 genuine (a warning log
+added per site in the graduation PR), 11 observable elsewhere (9
+recognized by the checker's sink-shape refinement, 2 accepted by the
+marker), and 6 reclassified by the log-helper refinement
+(`app/core/tracing.py`). The blocking count on a clean tree is zero.
+
 ## Phase 3 — feature map, verification artifacts, metrics (2026-12-13)
 
 Phase 3 (PRD FR9–FR11) builds the layer that makes the rules cheap to

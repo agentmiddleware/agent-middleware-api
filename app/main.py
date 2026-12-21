@@ -1341,7 +1341,7 @@ async def health_ready():
         state_report = await asyncio.wait_for(
             get_durable_state().health_report(), timeout=CHECK_TIMEOUT_SECONDS
         )
-    except Exception:  # noqa: BLE001 -- health check boundary: a state-store probe failure is reported in the checks payload as backend unknown/down, not raised
+    except Exception:  # noqa: BLE001 -- health check boundary: a state-store probe failure is reported in the checks payload as backend unknown/down, not raised [rule4-accepted]
         state_report = {"ok": False, "backend": "unknown"}
     checks["state_store"] = {
         "status": "up" if state_report.get("ok", False) else "down",

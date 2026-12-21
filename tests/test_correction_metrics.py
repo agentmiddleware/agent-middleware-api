@@ -14,8 +14,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -164,3 +166,30 @@ def test_pagination_empty_first_page(monkeypatch: pytest.MonkeyPatch) -> None:
         "exhausted": True,
     }
     assert calls == [1]
+
+
+def _install_noqa_scan(
+    monkeypatch: pytest.MonkeyPatch,
+    result: tuple[list, list, list],
+) -> None:
+    """Stub the Rule 4 checker at its scan_violations interface."""
+    stub = SimpleNamespace(scan_violations=lambda root: result)
+    monkeypatch.setitem(sys.modules, "check_noqa_log_or_raise", stub)
+
+
+def test_rule4_count_is_not_measured_when_a_file_fails_to_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    broken = metrics.REPO_ROOT / "app" / "broken.py"
+    _install_noqa_scan(monkeypatch, ([], [], [(broken, "SyntaxError: invalid syntax")]))
+    count, reason = metrics.count_noqa_log_or_raise()
+    assert count is None
+    assert reason is not None
+    assert "app/broken.py" in reason
+
+
+def test_rule4_count_is_measured_on_a_complete_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_noqa_scan(monkeypatch, ([], [], []))
+    assert metrics.count_noqa_log_or_raise() == (0, None)

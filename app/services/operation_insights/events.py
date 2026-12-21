@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import os
 from collections.abc import Mapping
@@ -34,6 +35,8 @@ from .contracts import (
     UtcDateTime,
 )
 
+
+logger = logging.getLogger(__name__)
 
 _delivery_metrics = {"generated": 0, "delivered": 0, "failures": 0}
 _pending_events: set[asyncio.Task[None]] = set()
@@ -510,4 +513,8 @@ def safe_server_release() -> str | None:
             return None
         return _safe_token(get_build_commit_sha())
     except Exception:  # noqa: BLE001 -- attribution helper: a provenance lookup failure withholds the release string (returns None) rather than attributing wrongly
+        logger.warning(
+            "server release provenance lookup failed; withholding the release string",
+            exc_info=True,
+        )
         return None

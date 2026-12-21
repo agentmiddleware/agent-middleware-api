@@ -1,6 +1,6 @@
 # Correction-to-check metrics
 
-Generated 2026-12-13 by `python scripts/correction_metrics.py --github`. Baselines are the Phase 1 / Phase 2 measurements recorded in
+Generated 2026-12-14 by `python scripts/correction_metrics.py --github`. Baselines are the Phase 1 / Phase 2 measurements recorded in
 `docs/correction-to-check-rules.md` (tree `291c521`, 2026-12-12) and
 the graduation re-run on main. A count that could not be taken is
 reported as "not measured", never as zero.
@@ -9,8 +9,8 @@ reported as "not measured", never as zero.
 
 | Metric | Baseline | Current |
 | --- | ---: | ---: |
-| Corrections logged | 4 | 6 |
-| Corrections converted to a check | 2 | 5 |
+| Corrections logged | 4 | 7 |
+| Corrections converted to a check | 2 | 6 |
 
 ## Rule violations (report-only counts, `app/` unless noted)
 
@@ -20,6 +20,18 @@ reported as "not measured", never as zero.
 | Rule 1 — bridge files only (exempt by per-file ignore) | 45 | 45 |
 | Rule 2 — literal tool names | 0 | 0 |
 | Rule 3 — PGH003 (uncoded type: ignore) | 0 | 0 |
+| Rule 4 — noqa'd broad catch must log or re-raise | 28 | 0 |
+
+Rule 4 graduated 2026-12-14 with Christopher's approval: CI runs
+`scripts/check_noqa_log_or_raise.py --strict` beside the Rule 2
+step, so a silent noqa'd catch blocks the merge. Its baseline is
+the 2026-12-14 candidate census (28 silent of 98 in-scope
+handlers, unrefined checker); the current count uses the
+graduated checker, which also counts same-module logging
+helpers, exception sinks, and metrics counters as observable,
+and honors the [rule4-accepted] marker for the two sites whose
+observability lives downstream (jev_guard's verdict, the
+health payload).
 
 The blocking configs are the law: on a clean tree the graduated
 rules report zero *unexempted* findings (every remaining instance
@@ -39,7 +51,7 @@ A revert is a merged PR whose title starts with "Revert".
 
 | Metric | Current |
 | --- | ---: |
-| PRs merged in window | 13 |
+| PRs merged in window | 18 |
 | Revert PRs merged in window | 0 |
 | Revert rate | 0.0% |
 
