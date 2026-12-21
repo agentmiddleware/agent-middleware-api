@@ -357,39 +357,45 @@ def _reconcile_gateway_entry(
     providers_seen: set[str],
     unavailable: set[str],
 ) -> EntryVerdict:
-    base = {
-        "provider": entry.provider,
-        "request_key_hash": entry.request_key_hash,
-        "provider_object_id": entry.provider_object_id,
-        "gateway_amount": entry.amount,
-    }
     if entry.provider in unavailable:
         return EntryVerdict(
             verdict=Verdict.PROVIDER_UNKNOWN,
+            provider=entry.provider,
             detail="provider read-back was unavailable; the charge is unverified, not matched",
-            **base,
+            request_key_hash=entry.request_key_hash,
+            provider_object_id=entry.provider_object_id,
+            gateway_amount=entry.amount,
         )
     if entry.provider_object_id is None:
         return EntryVerdict(
             verdict=Verdict.PROVIDER_UNKNOWN,
+            provider=entry.provider,
             detail=(
                 "gateway entry carries no provider object id, so it cannot "
                 "be joined to provider books; the charge is unverified, not matched"
             ),
-            **base,
+            request_key_hash=entry.request_key_hash,
+            provider_object_id=entry.provider_object_id,
+            gateway_amount=entry.amount,
         )
     if entry.provider not in providers_seen:
         return EntryVerdict(
             verdict=Verdict.PROVIDER_UNKNOWN,
+            provider=entry.provider,
             detail="no read-back records were supplied for this provider",
-            **base,
+            request_key_hash=entry.request_key_hash,
+            provider_object_id=entry.provider_object_id,
+            gateway_amount=entry.amount,
         )
     candidates = records_by_key.get((entry.provider, entry.provider_object_id))
     if not candidates:
         return EntryVerdict(
             verdict=Verdict.MISSING_AT_PROVIDER,
+            provider=entry.provider,
             detail="provider books contain no record with this object id",
-            **base,
+            request_key_hash=entry.request_key_hash,
+            provider_object_id=entry.provider_object_id,
+            gateway_amount=entry.amount,
         )
     record = candidates.pop(0)
     if not candidates:
@@ -397,28 +403,37 @@ def _reconcile_gateway_entry(
     if not record.is_committed_charge:
         return EntryVerdict(
             verdict=Verdict.MISSING_AT_PROVIDER,
-            provider_amount=record.amount,
+            provider=entry.provider,
             detail=(
                 f"provider record exists but its status is {record.status.value}, "
                 "not a committed charge"
             ),
-            **base,
+            request_key_hash=entry.request_key_hash,
+            provider_object_id=entry.provider_object_id,
+            gateway_amount=entry.amount,
+            provider_amount=record.amount,
         )
     if record.amount_decimal != entry.amount_decimal:
         return EntryVerdict(
             verdict=Verdict.AMOUNT_MISMATCH,
-            provider_amount=record.amount,
+            provider=entry.provider,
             detail=(
                 f"provider reports {record.amount} for a charge the gateway "
                 f"ledger records as {entry.amount}"
             ),
-            **base,
+            request_key_hash=entry.request_key_hash,
+            provider_object_id=entry.provider_object_id,
+            gateway_amount=entry.amount,
+            provider_amount=record.amount,
         )
     return EntryVerdict(
         verdict=Verdict.MATCHED,
-        provider_amount=record.amount,
+        provider=entry.provider,
         detail="gateway ledger and provider books agree on this charge",
-        **base,
+        request_key_hash=entry.request_key_hash,
+        provider_object_id=entry.provider_object_id,
+        gateway_amount=entry.amount,
+        provider_amount=record.amount,
     )
 
 
