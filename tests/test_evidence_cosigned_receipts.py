@@ -270,3 +270,102 @@ def test_verifier_fails_receiver_axis_when_both_roles_share_one_key():
     assert report.gateway_counter_signature.status is AxisStatus.PASS
     assert report.receiver_signature.status is AxisStatus.FAIL
     assert "independence" in report.receiver_signature.detail
+
+
+def test_allow_with_not_committed_effect_fails_effect_status_axis():
+    # (h) The probe from the independent second-opinion review: the
+    # gateway allowed the call, every shared field agrees, both
+    # signatures are genuine — but the receiver attests the effect did
+    # NOT commit. The receipt exists to attest the effect; this must
+    # not produce an all-PASS report, and the attested outcome must be
+    # visible in the report itself.
+    receipt = _pair(receiver=_receiver(effect_status=EffectStatus.NOT_COMMITTED))
+    report = _verify(receipt)
+    assert report.gateway_signature.status is AxisStatus.PASS
+    assert report.receiver_signature.status is AxisStatus.PASS
+    assert report.agreement_amount.status is AxisStatus.PASS
+    assert report.agreement_effect_status.status is AxisStatus.FAIL
+    assert "allow" in report.agreement_effect_status.detail
+    assert "not_committed" in report.agreement_effect_status.detail
+    data = report.to_dict()
+    assert data["gateway_decision"] == "allow"
+    assert data["receiver_effect_status"] == "not_committed"
+    assert data["agreement_effect_status"]["status"] == "fail"
+
+
+def test_allow_with_committed_effect_passes_effect_status_axis():
+    report = _verify(_pair())
+    assert report.agreement_effect_status.status is AxisStatus.PASS
+    data = report.to_dict()
+    assert data["gateway_decision"] == "allow"
+    assert data["receiver_effect_status"] == "committed"
+
+
+def test_deny_with_not_committed_effect_passes_effect_status_axis():
+    # A denied call whose receiver attests nothing committed is the
+    # consistent denial pair: the gateway refused, no effect happened.
+    receipt = _pair(
+        gateway=_gateway(decision="deny"),
+        receiver=_receiver(
+            provider_object_id=None,
+            amount=None,
+            effect_status=EffectStatus.NOT_COMMITTED,
+        ),
+    )
+    report = _verify(receipt)
+    assert report.agreement_effect_status.status is AxisStatus.PASS
+
+
+def test_deny_with_committed_effect_fails_effect_status_axis():
+    # The mirror image: the gateway says it denied the call, the
+    # receiver says the effect committed anyway. That disagreement is
+    # the most alarming one this verifier can surface.
+    receipt = _pair(gateway=_gateway(decision="deny"))
+    report = _verify(receipt)
+    assert report.agreement_effect_status.status is AxisStatus.FAIL
+
+
+def test_allow_with_unknown_effect_fails_effect_status_axis():
+    # UNKNOWN is not COMMITTED: an allow whose receiver cannot say the
+    # effect committed is not a consistent pair.
+    receipt = _pair(receiver=_receiver(effect_status=EffectStatus.UNKNOWN))
+    report = _verify(receipt)
+    assert report.agreement_effect_status.status is AxisStatus.FAIL
+
+
+def test_absent_receiver_leaves_effect_status_not_checked():
+    receipt = build_cosigned_receipt(
+        gateway_statement=_gateway(),
+        gateway_private_key=GATEWAY_KEY,
+        gateway_key_id="gw-key-1",
+    )
+    report = _verify(receipt)
+    assert report.agreement_effect_status.status is AxisStatus.NOT_CHECKED
+    data = report.to_dict()
+    assert data["gateway_decision"] == "allow"
+    assert data["receiver_effect_status"] is None
+
+
+def test_both_absent_amount_is_not_checked_not_pass():
+    # (i) Neither statement carries an amount: there is nothing to
+    # agree on, so the axis must not claim agreement. (Previously this
+    # returned PASS "amount agrees across statements" — a vacuous pass
+    # indistinguishable from a real one.)
+    receipt = _pair(
+        gateway=_gateway(amount=None),
+        receiver=_receiver(amount=None),
+    )
+    report = _verify(receipt)
+    assert report.agreement_amount.status is AxisStatus.NOT_CHECKED
+    assert "neither" in report.agreement_amount.detail
+
+
+def test_both_absent_provider_object_id_is_not_checked_not_pass():
+    # (i, provider side) Same vacuity on the provider object ID axis.
+    receipt = _pair(
+        gateway=_gateway(provider_object_id=None),
+        receiver=_receiver(provider_object_id=None),
+    )
+    report = _verify(receipt)
+    assert report.agreement_provider_object_id.status is AxisStatus.NOT_CHECKED
+    assert "neither" in report.agreement_provider_object_id.detail
