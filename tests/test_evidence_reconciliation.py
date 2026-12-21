@@ -10,6 +10,8 @@ silent match.
 
 from __future__ import annotations
 
+from decimal import Decimal, Inexact, getcontext
+
 import pytest
 
 from app.evidence.reconciliation import (
@@ -411,3 +413,45 @@ def test_unavailable_provider_records_are_not_orphans(down_first):
     assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
     assert report.verdicts_for(Verdict.MISSING_AT_GATEWAY) == []
     assert report.providers_unavailable == ("stripe",)
+
+
+def test_scaling_verdicts_ignore_ambient_decimal_context_state():
+    """Regression (full-suite-only failure): scaling must not inherit
+    the ambient Decimal context.
+
+    Decimal flags are sticky and process-global. Any earlier inexact
+    Decimal operation under the ambient context leaves its Inexact flag
+    set — in the full suite, test_action_invocation.py's oversized-
+    transport case does so before this file runs — and the old
+    localcontext()-based scaling inherited that flag, so every scaled
+    read-back graded provider_unknown instead of its true verdict while
+    this file passed standalone. Ambient traps leak through a copy the
+    same way, so this test pollutes both and then requires exactly the
+    verdicts the unpolluted 2x run produces. The ambient context is
+    restored afterwards; the pollution is this test's own doing.
+    """
+    context = getcontext()
+    try:
+        Decimal(1) / Decimal(3)  # inexact under the ambient context
+        assert context.flags[Inexact] is True
+        context.traps[Inexact] = True
+        entries = [
+            _gateway("rk-hash-1", "pi_1", "10.00"),
+            _gateway("rk-hash-2", "pi_2", "4.00"),
+            _gateway("rk-hash-3", "pi_3", "1.00"),
+        ]
+        provider = FakeProvider(
+            "stripe",
+            [
+                _provider_record("pi_1", "10.00"),
+                _provider_record("pi_2", "4.00"),
+                _provider_record("pi_3", "1.00"),
+            ],
+            amount_scale="0.5",
+        )
+        report = run_reconciliation(entries, [provider])
+        assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH] * 3
+        assert report.verdicts[0].provider_amount == "5.000"
+    finally:
+        context.traps[Inexact] = False
+        context.clear_flags()
