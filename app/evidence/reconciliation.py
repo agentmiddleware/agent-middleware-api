@@ -460,6 +460,35 @@ def reconcile_entries(
         else:
             skipped += 1
 
+    # Allocation happens in a fixed order that is a function of the books
+    # alone, never of input order: gateway entries are processed sorted
+    # by (join key, amount, request-key hash) and each key's candidate
+    # records sorted committed-first, then by (amount, spelling, status).
+    # Anything less leaves the report order-dependent in its details even
+    # when its verdict counts are not — gateway 10 against provider
+    # records [20, 30] would report provider_amount 20 or 30 depending on
+    # read-back order, with the orphan holding the other amount, and two
+    # gateway entries sharing a key would swap their paired amounts when
+    # their input order swapped. Verdicts are still *emitted* in gateway
+    # input order; only the allocation is sorted.
+    def _allocation_order(indexed: tuple[int, GatewayLedgerEntry]) -> tuple:
+        index, entry = indexed
+        key = _join_key(entry, providers_seen=providers_seen, unavailable=unavailable)
+        return (
+            key if key is not None else ("", ""),
+            entry.amount_decimal,
+            entry.amount,
+            entry.request_key_hash,
+            entry.tool,
+            index,
+        )
+
+    processing_order = [
+        index for index, _ in sorted(enumerate(charge_bearing), key=_allocation_order)
+    ]
+    for candidates in records_by_key.values():
+        candidates.sort(key=_candidate_sort_key)
+
     # Allocate committed, equal-amount pairs within each join key before
     # classifying remainders. Greedy in-order consumption would pair a
     # gateway entry with whatever record came first under its key — two
@@ -468,7 +497,8 @@ def reconcile_entries(
     # pair is unambiguous, so it is taken first; everything left over is
     # classified by the per-entry rules, unchanged.
     paired: dict[int, ProviderChargeRecord] = {}
-    for index, entry in enumerate(charge_bearing):
+    for index in processing_order:
+        entry = charge_bearing[index]
         key = _join_key(entry, providers_seen=providers_seen, unavailable=unavailable)
         if key is None:
             continue
@@ -481,22 +511,24 @@ def reconcile_entries(
                 paired[index] = candidates.pop(position)
                 break
 
-    verdicts: list[EntryVerdict] = []
-    for index, entry in enumerate(charge_bearing):
+    verdicts_by_index: dict[int, EntryVerdict] = {}
+    for index in processing_order:
+        entry = charge_bearing[index]
         paired_record = paired.get(index)
         if paired_record is not None:
-            verdicts.append(_matched_verdict(entry, paired_record))
+            verdicts_by_index[index] = _matched_verdict(entry, paired_record)
         else:
-            verdicts.append(
-                _reconcile_gateway_entry(
-                    entry,
-                    records_by_key,
-                    providers_seen=providers_seen,
-                    unavailable=unavailable,
-                )
+            verdicts_by_index[index] = _reconcile_gateway_entry(
+                entry,
+                records_by_key,
+                providers_seen=providers_seen,
+                unavailable=unavailable,
             )
+    verdicts: list[EntryVerdict] = [
+        verdicts_by_index[index] for index in range(len(charge_bearing))
+    ]
 
-    for (provider, object_id), records in records_by_key.items():
+    for (provider, object_id), records in sorted(records_by_key.items()):
         if provider in unavailable:
             # The provider's read-back failed, so its records — supplied
             # alongside the failure, e.g. by a second read-back object
@@ -526,6 +558,20 @@ def reconcile_entries(
         verdicts=tuple(verdicts),
         non_charge_entries_skipped=skipped,
         providers_unavailable=tuple(sorted(unavailable)),
+    )
+
+
+def _candidate_sort_key(record: ProviderChargeRecord) -> tuple:
+    """Fixed allocation order for the records under one join key:
+    committed charges first (they are the charges the provider's books
+    actually assert), then by amount value, spelling, and status — so
+    two spellings of one amount and two records differing only in status
+    still order deterministically."""
+    return (
+        0 if record.is_committed_charge else 1,
+        record.amount_decimal,
+        record.amount,
+        record.status.value,
     )
 
 
@@ -691,8 +737,18 @@ def run_reconciliation(
         except (ProviderUnavailableError, ValueError):
             unavailable.append(provider.provider)
         else:
-            providers_read_ok.append(provider.provider)
-            records.extend(fetched)
+            if any(record.provider != provider.provider for record in fetched):
+                # A read-back that names another provider in any record is
+                # not a faithful read-back of this provider's books, and it
+                # is not a read-back of the named provider either — no
+                # read-back object for that provider was supplied. Counting
+                # it as read would grade the foreign provider's charges
+                # matched on the strength of books nobody fetched from it,
+                # so the whole read-back fails closed as unavailable.
+                unavailable.append(provider.provider)
+            else:
+                providers_read_ok.append(provider.provider)
+                records.extend(fetched)
     return reconcile_entries(
         gateway_entries,
         records,
