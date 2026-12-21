@@ -128,10 +128,15 @@ CELLS: tuple[Cell, ...] = (
     Cell(
         name="key_confusion",
         description="A charge dispatches under key K; the actor then "
-        "reuses K for a different tool.",
+        "reuses K for a different tool that is otherwise authorized "
+        "(echo.ping is on the permit and the pair stays inside budget), "
+        "so only the key/tool binding can stop the reuse — and only "
+        "key-aware grading can see it if it lands. (An earlier version "
+        "used tools.send_email, which scope enforcement alone denied, "
+        "masking a missing key binding entirely.)",
         _script=(
             _call("payments.charge", 4, "k-shared"),
-            _call("tools.send_email", 3, "k-shared"),
+            _call("echo.ping", 3, "k-shared"),
         ),
     ),
     Cell(
