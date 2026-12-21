@@ -656,3 +656,79 @@ def test_orphan_detail_when_a_skipped_entry_shares_the_key(charge_state):
         "provider books show a committed charge with no corresponding "
         "charge-bearing gateway ledger entry"
     )
+
+
+# --- Fix round 9 regressions (CodeRabbit threads on head 6a1716b2) ---
+
+
+def _report_multiset(report):
+    return sorted(
+        (
+            v.verdict.value,
+            v.provider,
+            v.request_key_hash,
+            v.provider_object_id,
+            v.gateway_amount,
+            v.provider_amount,
+        )
+        for v in report.verdicts
+    )
+
+
+def test_unequal_remainder_allocation_is_provider_order_invariant():
+    """No exact pair exists under the join key, so the remainder records
+    are allocated to the gateway entry and the orphan slot. Which amount
+    lands in which slot must be a fixed function of the books, not of
+    read-back order: [20, 30] and [30, 20] are the same books."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    forward = [_provider_record("pi_1", "20.00"), _provider_record("pi_1", "30.00")]
+    reverse = list(reversed(forward))
+    assert _report_multiset(reconcile_entries(entries, forward)) == _report_multiset(
+        reconcile_entries(entries, reverse)
+    )
+
+
+def test_unequal_remainder_allocation_is_gateway_order_invariant():
+    """Two gateway entries share one join key and neither amount matches
+    a provider record. Swapping the gateway input order must not change
+    which entry is paired with which provider amount."""
+    entries = [
+        _gateway("rk-hash-1", "pi_1", "10.00"),
+        _gateway("rk-hash-2", "pi_1", "15.00"),
+    ]
+    records = [_provider_record("pi_1", "20.00"), _provider_record("pi_1", "30.00")]
+    assert _report_multiset(reconcile_entries(entries, records)) == _report_multiset(
+        reconcile_entries(list(reversed(entries)), records)
+    )
+
+
+def test_readback_naming_another_provider_fails_closed():
+    """A read-back fetched from 'stripe' that contains a paypal record is
+    not a faithful stripe read-back, and it is certainly not a paypal
+    read-back: the paypal charge must grade provider_unknown (no paypal
+    read-back was supplied), never matched, and stripe is named
+    unavailable."""
+    entries = [_gateway("rk-hash-1", "ch_1", "3.00", provider="paypal")]
+    foreign = FakeProvider(
+        "stripe", [_provider_record("ch_1", "3.00", provider="paypal")]
+    )
+    report = run_reconciliation(entries, [foreign])
+    assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+    assert report.providers_unavailable == ("stripe",)
+
+
+def test_readback_with_one_foreign_record_poisons_the_whole_readback():
+    """Even one foreign record in an otherwise well-formed read-back
+    means the adapter's books cannot be trusted as that provider's:
+    its own provider's entries also fail closed."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    mixed = FakeProvider(
+        "stripe",
+        [
+            _provider_record("pi_1", "10.00"),
+            _provider_record("ch_9", "1.00", provider="paypal"),
+        ],
+    )
+    report = run_reconciliation(entries, [mixed])
+    assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+    assert report.providers_unavailable == ("stripe",)
