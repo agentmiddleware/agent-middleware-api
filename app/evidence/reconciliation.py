@@ -41,11 +41,11 @@ from dataclasses import dataclass
 from decimal import (
     MAX_EMAX,
     MIN_EMIN,
+    Context,
     Decimal,
     Inexact,
     InvalidOperation,
     Overflow,
-    localcontext,
 )
 from enum import Enum
 from typing import Iterable, Protocol, runtime_checkable
@@ -112,10 +112,24 @@ def _exact_product(left: Decimal, right: Decimal) -> Decimal:
     to exactly zero (a provider amount of 1e-999999 scaled by 1e-999999
     graded ``matched`` against a gateway "0"), and a product above Emax
     raises ``decimal.Overflow`` out of the read-back entirely. So the
-    local context sizes its precision to the operands — an exact product
-    needs at most as many significant digits as both operands have
-    between them — and widens its exponent range to the decimal module's
-    own limits.
+    multiplication context sizes its precision to the operands — an exact
+    product needs at most as many significant digits as both operands
+    have between them — and widens its exponent range to the decimal
+    module's own limits.
+
+    The context is built fresh, never inherited from the ambient one.
+    Decimal flags are sticky and process-global: any earlier inexact
+    Decimal operation in this process — a test, a request handler, any
+    code running under the ambient context — leaves its ``Inexact``
+    flag set, and a ``localcontext()`` copy inherits that flag, after
+    which the exactness check below would condemn every scaled amount,
+    however exact. (This is not hypothetical: in the full test suite an
+    unrelated action-invocation test does ambient inexact Decimal math
+    before this module's tests run, and every scaled verdict came back
+    ``provider_unknown``.) Ambient traps leak through a copy the same
+    way. A fresh :class:`~decimal.Context` starts with all flags clear
+    and the default traps, so the outcome is a pure function of the two
+    operands.
 
     A product that still cannot be represented exactly (operands already
     at those limits) is not a usable read-back: this raises
@@ -125,22 +139,19 @@ def _exact_product(left: Decimal, right: Decimal) -> Decimal:
     exception or, worse, rounding into a match.
     """
     precision = len(left.as_tuple().digits) + len(right.as_tuple().digits)
-    with localcontext() as context:
-        context.prec = precision
-        context.Emax = MAX_EMAX
-        context.Emin = MIN_EMIN
-        try:
-            product = left * right
-        except (InvalidOperation, Overflow):
-            raise ProviderUnavailableError(
-                "scaled provider amount is outside the representable "
-                "range; the read-back cannot be trusted as exact"
-            ) from None
-        if context.flags[Inexact] or (product == 0 and left != 0 and right != 0):
-            raise ProviderUnavailableError(
-                "scaled provider amount cannot be represented exactly; "
-                "the read-back cannot be trusted as exact"
-            )
+    context = Context(prec=precision, Emax=MAX_EMAX, Emin=MIN_EMIN)
+    try:
+        product = context.multiply(left, right)
+    except (InvalidOperation, Overflow):
+        raise ProviderUnavailableError(
+            "scaled provider amount is outside the representable "
+            "range; the read-back cannot be trusted as exact"
+        ) from None
+    if context.flags[Inexact] or (product == 0 and left != 0 and right != 0):
+        raise ProviderUnavailableError(
+            "scaled provider amount cannot be represented exactly; "
+            "the read-back cannot be trusted as exact"
+        )
     return product
 
 
