@@ -112,6 +112,14 @@ class PermitDecisionRecord:
 
     @classmethod
     def from_dict(cls, data: dict) -> "PermitDecisionRecord":
+        # Strict on `replayed`: it is a measured field (the roll-up
+        # counts it), and bool("false") is True — a loose coercion
+        # would silently flip hand-edited JSONL from false to true and
+        # inflate the replay count. Only a real boolean (or absence,
+        # for records written before the field existed) is accepted.
+        replayed = data.get("replayed", False)
+        if not isinstance(replayed, bool):
+            raise ValueError(f"replayed must be a boolean, got {replayed!r}")
         return cls(
             permit_id=data["permit_id"],
             tool=data["tool"],
@@ -120,7 +128,7 @@ class PermitDecisionRecord:
             reason_code=data["reason_code"],
             charge_state=ChargeState(data["charge_state"]),
             retry=RetryDirective(data["retry"]),
-            replayed=bool(data.get("replayed", False)),
+            replayed=replayed,
             spend_before=data.get("spend_before"),
             spend_after=data.get("spend_after"),
             permit_expiry=data.get("permit_expiry"),
