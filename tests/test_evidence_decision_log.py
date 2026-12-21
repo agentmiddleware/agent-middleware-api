@@ -88,19 +88,42 @@ def test_delivery_uncertain_is_distinguishable_from_retryable_denials():
     assert rollup["delivery_uncertain"] == 1
 
 
-def test_delivery_uncertain_rejects_retryable_semantics():
+@pytest.mark.parametrize(
+    "charge_state,retry",
+    [
+        # Each of the first two cases violates exactly ONE
+        # delivery_uncertain constraint, so dropping either check in
+        # __post_init__ turns exactly one case green. (The previous
+        # version of this test violated both at once, so either check
+        # could be deleted without the test noticing.)
+        (ChargeState.CHARGE_RETAINED, RetryDirective.SAME_KEY),
+        (ChargeState.CHARGED, RetryDirective.NEVER),
+        # Both constraints violated at once (the original case).
+        (ChargeState.CHARGED, RetryDirective.SAME_KEY),
+    ],
+)
+def test_delivery_uncertain_rejects_retryable_semantics(charge_state, retry):
     with pytest.raises(ValueError, match="delivery_uncertain"):
         _record(
             decision=Decision.FAIL_CLOSED,
             reason_code="outcome.delivery_uncertain",
-            charge_state=ChargeState.CHARGED,
-            retry=RetryDirective.SAME_KEY,
+            charge_state=charge_state,
+            retry=retry,
         )
 
 
 def test_reason_code_must_be_namespaced():
     with pytest.raises(ValueError, match="namespaced"):
         _record(reason_code="permit_expired")
+
+
+def test_reason_code_with_trailing_newline_is_rejected():
+    # A $-anchored re.match accepts a trailing newline ($ matches just
+    # before it), so "permit.allowed\n" would pass validation while
+    # failing exact comparisons such as is_delivery_uncertain. The code
+    # must match the whole string, not a prefix of it.
+    with pytest.raises(ValueError, match="namespaced"):
+        _record(reason_code="permit.allowed\n")
 
 
 def test_jsonl_round_trip(tmp_path):
