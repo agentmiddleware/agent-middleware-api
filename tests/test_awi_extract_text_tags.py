@@ -92,6 +92,15 @@ def test_self_closing_style_cdata_keeps_angle_bracket_text() -> None:
     assert _text(html) == "before after"
 
 
+def test_hyphenated_script_end_tag_is_not_a_closer() -> None:
+    # ``</script-x>`` is a different tag name; it must not close ``<script>``.
+    assert _text("<script>a</script-x>LEAK</script>") == ""
+
+
+def test_hyphenated_style_end_tag_is_not_a_closer() -> None:
+    assert _text("<style>a</style-x>LEAK</style>") == ""
+
+
 def test_attribute_bearing_style_end_tag_keeps_following_text() -> None:
     # Python 3.12 raw-text mode historically misses ``</style foo>``.
     html = "<div>keep</div><style>LEAK</style foo><span>ok</span>"

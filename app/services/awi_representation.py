@@ -21,9 +21,10 @@ from ..schemas.awi import AWIRepresentationType
 # Older CPython HTMLParser builds only recognize ``</script>`` / ``</style>``
 # (optional whitespace) while in raw-text mode, so ``</script\t foo>`` never
 # closes the element and the rest of the page is dropped. Rewrite those end
-# tags before parsing so 3.11–3.13 agree with 3.14.
+# tags before parsing so 3.11–3.13 agree with 3.14. A hyphen is still part of
+# the tag name (``</script-x>`` is not a script end tag).
 _SCRIPT_STYLE_END_TAG = re.compile(
-    r"</(?P<tag>script|style)\b[^>]*>",
+    r"</(?P<tag>script|style)(?=[\t\n\f\r />]|$)[^>]*>",
     re.IGNORECASE,
 )
 
@@ -65,8 +66,9 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
     def parse_marked_section(self, i: int, report: int = 1) -> int:
         """Tolerate ``<![foo]>`` instead of raising on unknown keywords.
 
-        Some 3.12 HTMLParser builds call ``_markupbase.parse_marked_section``,
-        which raises ``AssertionError: unknown status keyword 'foo'``.
+        Some Python 3.12 HTML parsers raise AssertionError ("unknown status
+        keyword") on a malformed marked section. Consume it through the next
+        '>' so extraction continues.
         """
         rawdata = self.rawdata
         if rawdata[i : i + 3] != "<![":
