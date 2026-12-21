@@ -38,7 +38,15 @@ not evidence about that effect at all.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import (
+    MAX_EMAX,
+    MIN_EMIN,
+    Decimal,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 from enum import Enum
 from typing import Iterable, Protocol, runtime_checkable
 
@@ -95,18 +103,45 @@ def _parse_amount(raw: str, *, field: str) -> Decimal:
 
 
 def _exact_product(left: Decimal, right: Decimal) -> Decimal:
-    """Multiply two amounts exactly, whatever their precision.
+    """Multiply two amounts exactly, whatever their precision or exponent.
 
-    The default Decimal context carries 28 significant digits, so scaling
-    a 29-digit provider amount by "1" would round it — and a rounded
-    amount can grade ``matched`` against a gateway amount it actually
-    differs from. An exact product needs at most as many significant
-    digits as both operands have between them.
+    The default Decimal context endangers an amount twice over. Its 28
+    significant digits round a longer product — and a rounded amount can
+    grade ``matched`` against a gateway amount it actually differs from.
+    Its exponent range (±999999) is worse: a product below Emin underflows
+    to exactly zero (a provider amount of 1e-999999 scaled by 1e-999999
+    graded ``matched`` against a gateway "0"), and a product above Emax
+    raises ``decimal.Overflow`` out of the read-back entirely. So the
+    local context sizes its precision to the operands — an exact product
+    needs at most as many significant digits as both operands have
+    between them — and widens its exponent range to the decimal module's
+    own limits.
+
+    A product that still cannot be represented exactly (operands already
+    at those limits) is not a usable read-back: this raises
+    :class:`ProviderUnavailableError`, so the provider's entries grade
+    ``provider_unknown`` — the module's fail-closed verdict for books
+    that cannot be obtained faithfully — instead of escaping as an
+    exception or, worse, rounding into a match.
     """
     precision = len(left.as_tuple().digits) + len(right.as_tuple().digits)
     with localcontext() as context:
         context.prec = precision
-        return left * right
+        context.Emax = MAX_EMAX
+        context.Emin = MIN_EMIN
+        try:
+            product = left * right
+        except (InvalidOperation, Overflow):
+            raise ProviderUnavailableError(
+                "scaled provider amount is outside the representable "
+                "range; the read-back cannot be trusted as exact"
+            ) from None
+        if context.flags[Inexact] or (product == 0 and left != 0 and right != 0):
+            raise ProviderUnavailableError(
+                "scaled provider amount cannot be represented exactly; "
+                "the read-back cannot be trusted as exact"
+            )
+    return product
 
 
 @dataclass(frozen=True)
@@ -313,7 +348,10 @@ def reconcile_entries(
     records. Provider charge records left unmatched after every gateway
     entry is processed are ``missing_at_gateway`` — including a second
     provider record with the same object id as a matched one, which is
-    what a duplicated charge looks like in provider books.
+    what a duplicated charge looks like in provider books. The exception
+    is records of an unavailable provider: they are left unclassified,
+    because their gateway entries already carry ``provider_unknown`` and
+    ``missing_at_gateway`` would falsely claim no gateway entry exists.
     """
     unavailable = set(unavailable_providers)
     records_by_key: dict[tuple[str, str], list[ProviderChargeRecord]] = {}
@@ -374,6 +412,15 @@ def reconcile_entries(
             )
 
     for (provider, object_id), records in records_by_key.items():
+        if provider in unavailable:
+            # The provider's read-back failed, so its records — supplied
+            # alongside the failure, e.g. by a second read-back object
+            # under the same provider name — cannot be classified either.
+            # The provider's gateway entries already carry
+            # provider_unknown; grading these records missing_at_gateway
+            # would claim no gateway entry exists, when the truth is the
+            # provider could not be read.
+            continue
         for record in records:
             if record.is_committed_charge:
                 verdicts.append(
@@ -480,7 +527,22 @@ def _reconcile_gateway_entry(
             provider_object_id=entry.provider_object_id,
             gateway_amount=entry.amount,
         )
-    record = candidates.pop(0)
+    # Classify against a committed candidate when one remains. Exact
+    # pairs were already allocated in reconcile_entries, so a committed
+    # remainder necessarily disagrees on amount — and it, not whichever
+    # non-committed record happens to sit first, is the charge the
+    # provider's books actually assert. Popping positionally would make
+    # the verdict depend on read-back order: [PENDING 10, CHARGED 20]
+    # graded missing_at_provider (plus a missing_at_gateway orphan)
+    # while the reversed order graded amount_mismatch, on identical
+    # books.
+    record = None
+    for position, candidate in enumerate(candidates):
+        if candidate.is_committed_charge:
+            record = candidates.pop(position)
+            break
+    if record is None:
+        record = candidates.pop(0)
     if not candidates:
         del records_by_key[(entry.provider, entry.provider_object_id)]
     if not record.is_committed_charge:
