@@ -197,7 +197,7 @@ def test_escaped_style_in_ordinary_text_is_kept() -> None:
 def _simulate_legacy_htmlparser(monkeypatch: pytest.MonkeyPatch) -> None:
     """Older patches parse these containers as normal markup."""
     monkeypatch.setattr(HTMLParser, "CDATA_CONTENT_ELEMENTS", ("script", "style"))
-    monkeypatch.setattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS", ())
+    monkeypatch.setattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS", (), raising=False)
     real_set_cdata_mode = HTMLParser.set_cdata_mode
 
     def set_cdata_mode(self: HTMLParser, elem: str, *, escapable: bool = False) -> None:
@@ -263,3 +263,34 @@ def test_self_closed_rcdata_keeps_escaped_script() -> None:
         pytest.skip("this HTMLParser parses title as normal markup")
     html = "<title/>&lt;script&gt;keep&lt;/script&gt;</title><p>after</p>"
     assert _text(html) == "<script>keep</script> after"
+
+
+def test_legacy_simulation_tolerates_missing_rcdata_attribute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Python 3.13.5 has no HTMLParser.RCDATA_CONTENT_ELEMENTS attribute.
+    monkeypatch.delattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS", raising=False)
+    _simulate_legacy_htmlparser(monkeypatch)
+    html = "<title>&lt;script&gt;keep&lt;/script&gt;</title><p>after</p>"
+    assert _text(html) == "<script>keep</script> after"
+
+
+@pytest.mark.parametrize("tag", ["title", "textarea", "iframe"])
+def test_deeply_nested_raw_containers_strip_script_without_recursion(
+    tag: str,
+) -> None:
+    html = (
+        "<p>safe</p>"
+        + f"<{tag}>" * 900
+        + "<script>LEAK</script>keep"
+        + f"</{tag}>" * 900
+        + "<p>after</p>"
+    )
+    assert _text(html) == "safe keep after"
+
+
+def test_quoted_gt_in_script_end_tag_attribute_does_not_leak() -> None:
+    # The quoted ``>`` is inside the end-tag attribute, so the closer ends at
+    # the following ``>``. Text after that completed closer stays visible.
+    html = '<script>a</script foo=">">LEAK</script><p>after</p>'
+    assert _text(html) == "LEAK after"

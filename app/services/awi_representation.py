@@ -25,7 +25,8 @@ from ..schemas.awi import AWIRepresentationType
 # tags before parsing so 3.11–3.13 agree with 3.14. A hyphen is still part of
 # the tag name (``</script-x>`` is not a script end tag).
 _SCRIPT_STYLE_END_TAG = re.compile(
-    r"</(?P<tag>script|style)(?=[\t\n\f\r />]|$)[^>]*>",
+    r"</(?P<tag>script|style)(?=[\t\n\f\r />]|$)"
+    r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>",
     re.IGNORECASE,
 )
 
@@ -88,9 +89,11 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
     (CodeQL py/bad-tag-filter / SEL-830).
     """
 
-    def __init__(self, *, convert_charrefs: bool = True) -> None:
+    def __init__(
+        self, *, convert_charrefs: bool = True, defer_rawtext: bool = False
+    ) -> None:
         super().__init__(convert_charrefs=convert_charrefs)
-        self._parts: list[str] = []
+        self._parts: list[str | list[str]] = []
         self._skip_depth = 0
         self._skip_tag: str | None = None
         self._rawtext_depth = 0
@@ -98,6 +101,8 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
         self._raw_chunks: list[str] = []
         self._rawtext_unescape = False
         self._saved_convert_charrefs = convert_charrefs
+        self._defer_rawtext = defer_rawtext
+        self._deferred: list[tuple[list[str], str, bool]] = []
         self._containers = _rawtext_containers_for(type(self))
         self._rcdata = _rcdata_containers_for(type(self))
 
@@ -225,17 +230,68 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
         self.convert_charrefs = self._saved_convert_charrefs
         if not raw:
             return
-        nested = _ScriptStyleStrippingTextExtractor(convert_charrefs=False)
-        nested.feed(raw)
-        nested.close()
-        data = nested.text()
-        if unescape_once:
-            data = unescape(data)
+        if self._defer_rawtext:
+            slot: list[str] = []
+            self._parts.append(slot)
+            self._deferred.append((slot, raw, unescape_once))
+            return
+        data = _reextract_raw_text(raw, unescape_once=unescape_once)
         if data:
             self._parts.append(data)
 
     def text(self) -> str:
-        return re.sub(r"\s+", " ", "".join(self._parts)).strip()
+        flat: list[str] = []
+        for part in self._parts:
+            if isinstance(part, list):
+                flat.append(part[0] if part else "")
+            else:
+                flat.append(part)
+        return re.sub(r"\s+", " ", "".join(flat)).strip()
+
+
+def _reextract_raw_text(raw: str, *, unescape_once: bool) -> str:
+    """Re-extract one raw-container payload with an explicit work stack.
+
+    Nested title/textarea/iframe payloads used to recurse through
+    ``_flush_rawtext`` and overflow the Python call stack. Each deferred
+    extractor records child payloads; this loop resolves them iteratively.
+    """
+    root: list[str] = []
+    stack: list[
+        tuple[
+            str,
+            str,
+            _ScriptStyleStrippingTextExtractor | None,
+            bool,
+            list[str],
+        ]
+    ] = [("run", raw, None, unescape_once, root)]
+    while stack:
+        kind, html, extractor, unescape_flag, slot = stack.pop()
+        if kind == "run":
+            current = _ScriptStyleStrippingTextExtractor(
+                convert_charrefs=False, defer_rawtext=True
+            )
+            current.feed(html)
+            current.close()
+            if current._deferred:
+                stack.append(("finish", "", current, unescape_flag, slot))
+                for child_slot, child_raw, child_unescape in reversed(
+                    current._deferred
+                ):
+                    stack.append(("run", child_raw, None, child_unescape, child_slot))
+            else:
+                text = current.text()
+                if unescape_flag:
+                    text = unescape(text)
+                slot.append(text)
+            continue
+        assert extractor is not None
+        text = extractor.text()
+        if unescape_flag:
+            text = unescape(text)
+        slot.append(text)
+    return root[0] if root else ""
 
 
 class ProgressiveRepresentationEngine:
