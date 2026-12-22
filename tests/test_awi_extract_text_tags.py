@@ -8,6 +8,9 @@ so script/style content can leak into extracted text. Self-closing
 
 from __future__ import annotations
 
+import pytest
+from html.parser import HTMLParser
+
 from app.services.awi_representation import (
     ProgressiveRepresentationEngine,
     _ScriptStyleStrippingTextExtractor,
@@ -189,3 +192,74 @@ def test_escaped_style_in_ordinary_text_is_kept() -> None:
         _text("before &lt;style&gt;body{color:red}&lt;/style&gt; after")
         == "before <style>body{color:red}</style> after"
     )
+
+
+def _simulate_legacy_htmlparser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Older patches parse these containers as normal markup."""
+    monkeypatch.setattr(HTMLParser, "CDATA_CONTENT_ELEMENTS", ("script", "style"))
+    monkeypatch.setattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS", ())
+    real_set_cdata_mode = HTMLParser.set_cdata_mode
+
+    def set_cdata_mode(self: HTMLParser, elem: str, *, escapable: bool = False) -> None:
+        if elem.lower() not in ("script", "style"):
+            return
+        try:
+            real_set_cdata_mode(self, elem, escapable=escapable)
+        except TypeError:
+            real_set_cdata_mode(self, elem)
+
+    monkeypatch.setattr(HTMLParser, "set_cdata_mode", set_cdata_mode)
+
+
+@pytest.mark.parametrize(
+    "tag",
+    ["iframe", "xmp", "noembed", "noframes", "plaintext", "title", "textarea"],
+)
+def test_legacy_parser_keeps_escaped_script_inside_normal_markup(
+    monkeypatch: pytest.MonkeyPatch, tag: str
+) -> None:
+    _simulate_legacy_htmlparser(monkeypatch)
+    html = f"<{tag}>&lt;script&gt;keep&lt;/script&gt;</{tag}><p>after</p>"
+    assert _text(html) == "<script>keep</script> after"
+
+
+@pytest.mark.parametrize(
+    "tag",
+    ["iframe", "xmp", "noembed", "noframes", "plaintext", "title", "textarea"],
+)
+def test_legacy_parser_still_strips_real_script_inside_normal_markup(
+    monkeypatch: pytest.MonkeyPatch, tag: str
+) -> None:
+    _simulate_legacy_htmlparser(monkeypatch)
+    html = f"<{tag}><script>LEAK</script>keep</{tag}><p>after</p>"
+    assert _text(html) == "keep after"
+
+
+def test_rcdata_escaped_script_is_kept_and_unescaped_once() -> None:
+    # Decoding before the strip makes escaped text look like a real tag.
+    assert (
+        _text("<title>&lt;script&gt;keep&lt;/script&gt;</title>")
+        == "<script>keep</script>"
+    )
+    assert (
+        _text("<textarea>&lt;script&gt;keep&lt;/script&gt;</textarea>")
+        == "<script>keep</script>"
+    )
+    assert _text("<title>&amp;lt;script&amp;gt;</title>") == "&lt;script&gt;"
+
+
+def test_rawtext_container_does_not_unescape_entities_twice() -> None:
+    if "iframe" not in HTMLParser.CDATA_CONTENT_ELEMENTS:
+        pytest.skip("this HTMLParser parses iframe as normal markup")
+    assert _text("<iframe>a &amp; b</iframe>") == "a &amp; b"
+    assert (
+        _text("<iframe>&lt;script&gt;keep&lt;/script&gt;</iframe>")
+        == "&lt;script&gt;keep&lt;/script&gt;"
+    )
+
+
+def test_self_closed_rcdata_keeps_escaped_script() -> None:
+    if "title" not in getattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS", ()):
+        pytest.skip("this HTMLParser parses title as normal markup")
+    html = "<title/>&lt;script&gt;keep&lt;/script&gt;</title><p>after</p>"
+    assert _text(html) == "<script>keep</script> after"

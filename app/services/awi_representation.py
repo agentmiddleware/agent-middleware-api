@@ -13,6 +13,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
+from html import unescape
 from html.parser import HTMLParser
 from typing import Any
 
@@ -28,13 +29,48 @@ _SCRIPT_STYLE_END_TAG = re.compile(
     re.IGNORECASE,
 )
 
-# HTMLParser emits nested markup as character data inside these containers.
-# Hardcoded: HTMLParser.RCDATA_CONTENT_ELEMENTS is missing on Python
-# <=3.11.13, <=3.12.11, and <=3.13.5. script/style are skipped separately.
-# plaintext consumes the rest of the document, so an inner script is data.
-_RAWTEXT_OR_RCDATA_CONTAINERS = frozenset(
-    {"iframe", "noembed", "noframes", "plaintext", "textarea", "title", "xmp"}
-)
+
+def _class_treats_tag_as_rawtext(tag: str) -> bool:
+    """True when HTMLParser leaves ``<rawprobe>`` inside tag unparsed."""
+    seen: list[str] = []
+
+    class _Probe(HTMLParser):
+        def handle_starttag(
+            self, name: str, attrs: list[tuple[str, str | None]]
+        ) -> None:
+            if name == "rawprobe":
+                seen.append(name)
+
+    probe = _Probe()
+    probe.feed(f"<{tag}><rawprobe></rawprobe></{tag}>")
+    probe.close()
+    return "rawprobe" not in seen
+
+
+def _rawtext_containers_for(parser_cls: type[HTMLParser]) -> frozenset[str]:
+    """Containers this HTMLParser build emits as raw text or RCDATA.
+
+    Older supported patches parse iframe, xmp, noembed, noframes, plaintext,
+    and sometimes title and textarea as normal markup. Reading the running
+    class keeps re-parsing limited to elements that actually arrive as data.
+    script and style are skipped separately.
+    """
+    cdata = getattr(parser_cls, "CDATA_CONTENT_ELEMENTS", ()) or ()
+    rcdata = getattr(parser_cls, "RCDATA_CONTENT_ELEMENTS", ()) or ()
+    tags = {
+        tag.lower()
+        for tag in (*tuple(cdata), *tuple(rcdata))
+        if tag.lower() not in ("script", "style")
+    }
+    # plaintext is raw text on some builds and is not always listed above.
+    if _class_treats_tag_as_rawtext("plaintext"):
+        tags.add("plaintext")
+    return frozenset(tags)
+
+
+def _rcdata_containers_for(parser_cls: type[HTMLParser]) -> frozenset[str]:
+    rcdata = getattr(parser_cls, "RCDATA_CONTENT_ELEMENTS", ()) or ()
+    return frozenset(tag.lower() for tag in tuple(rcdata))
 
 
 def _normalize_script_style_end_tags(html: str) -> str:
@@ -52,16 +88,25 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
     (CodeQL py/bad-tag-filter / SEL-830).
     """
 
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
+    def __init__(self, *, convert_charrefs: bool = True) -> None:
+        super().__init__(convert_charrefs=convert_charrefs)
         self._parts: list[str] = []
         self._skip_depth = 0
         self._skip_tag: str | None = None
         self._rawtext_depth = 0
         self._rawtext_tag: str | None = None
+        self._raw_chunks: list[str] = []
+        self._rawtext_unescape = False
+        self._saved_convert_charrefs = convert_charrefs
+        self._containers = _rawtext_containers_for(type(self))
+        self._rcdata = _rcdata_containers_for(type(self))
 
     def feed(self, data: str) -> None:
         super().feed(_normalize_script_style_end_tags(data))
+
+    def close(self) -> None:
+        super().close()
+        self._flush_rawtext()
 
     def parse_marked_section(self, i: int, report: int = 1) -> int:
         """Tolerate ``<![foo]>`` instead of raising on unknown keywords.
@@ -87,10 +132,9 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
             self._skip_tag = tag
             self._skip_depth = 1
             return
-        if tag in _RAWTEXT_OR_RCDATA_CONTAINERS and self._rawtext_depth == 0:
-            # HTMLParser already emits inner markup as data for these tags.
-            self._rawtext_tag = tag
-            self._rawtext_depth = 1
+        if tag in self._containers and self._rawtext_depth == 0:
+            # This parser build emits inner markup as data for these tags.
+            self._begin_rawtext(tag)
         self._parts.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
@@ -100,8 +144,7 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
                 self._skip_tag = None
             return
         if self._rawtext_depth and tag == self._rawtext_tag:
-            self._rawtext_depth = 0
-            self._rawtext_tag = None
+            self._flush_rawtext()
         self._parts.append(" ")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -117,27 +160,79 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
             self._skip_depth = 1
             self.set_cdata_mode(tag)
             return
-        if tag in _RAWTEXT_OR_RCDATA_CONTAINERS and self._rawtext_depth == 0:
-            self._rawtext_tag = tag
-            self._rawtext_depth = 1
-            self.set_cdata_mode(tag)
+        if tag in self._containers and self._rawtext_depth == 0:
+            self._begin_rawtext(tag)
+            # Start-end tags do not enter raw-text mode by themselves.
+            self._set_container_cdata_mode(tag)
             return
         self._parts.append(" ")
+
+    def handle_entityref(self, name: str) -> None:
+        self._handle_reference(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self._handle_reference(f"&#{name};")
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
             return
-        # Only re-extract inside rawtext/RCDATA containers. Ordinary page text
-        # can contain decoded ``&lt;script&gt;`` (convert_charrefs=True); that
-        # must stay visible and must not be re-parsed as real markup.
-        if self._rawtext_depth and re.search(r"<[A-Za-z!?/]", data):
-            nested = _ScriptStyleStrippingTextExtractor()
-            nested.feed(data)
-            nested.close()
-            data = nested.text()
-            if not data:
-                return
+        # Buffer raw container text and re-extract once at the end tag.
+        # Ordinary page text can contain decoded ``&lt;script&gt;``; that must
+        # stay visible and must not be re-parsed as real markup. Elements this
+        # parser treats as normal markup never enter the buffer.
+        if self._rawtext_depth:
+            self._raw_chunks.append(data)
+            return
         self._parts.append(data)
+
+    def _begin_rawtext(self, tag: str) -> None:
+        self._rawtext_tag = tag
+        self._rawtext_depth = 1
+        self._raw_chunks = []
+        self._rawtext_unescape = tag in self._rcdata
+        if self._rawtext_unescape:
+            # Keep RCDATA entities encoded until script/style tags are
+            # stripped, then unescape once. Decoding first makes
+            # ``&lt;script&gt;`` indistinguishable from a real tag.
+            self.convert_charrefs = False
+
+    def _set_container_cdata_mode(self, tag: str) -> None:
+        escapable = tag in self._rcdata
+        try:
+            self.set_cdata_mode(tag, escapable=escapable)
+        except TypeError:
+            self.set_cdata_mode(tag)
+
+    def _handle_reference(self, raw: str) -> None:
+        if self._skip_depth:
+            return
+        if self._rawtext_depth:
+            self._raw_chunks.append(raw)
+            return
+        # convert_charrefs=False is the raw re-extract pass: keep entities
+        # encoded so the caller can unescape RCDATA exactly once.
+        self._parts.append(raw if not self.convert_charrefs else unescape(raw))
+
+    def _flush_rawtext(self) -> None:
+        if not self._rawtext_depth:
+            return
+        raw = "".join(self._raw_chunks)
+        unescape_once = self._rawtext_unescape
+        self._rawtext_depth = 0
+        self._rawtext_tag = None
+        self._raw_chunks = []
+        self._rawtext_unescape = False
+        self.convert_charrefs = self._saved_convert_charrefs
+        if not raw:
+            return
+        nested = _ScriptStyleStrippingTextExtractor(convert_charrefs=False)
+        nested.feed(raw)
+        nested.close()
+        data = nested.text()
+        if unescape_once:
+            data = unescape(data)
+        if data:
+            self._parts.append(data)
 
     def text(self) -> str:
         return re.sub(r"\s+", " ", "".join(self._parts)).strip()
