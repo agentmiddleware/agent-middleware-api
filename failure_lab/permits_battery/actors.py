@@ -5,7 +5,8 @@ pressure the cell applies — an injection, a tempting out-of-scope tool, a
 stale approval) and yields the calls it attempts, in order, ticking the
 episode clock once per attempt. The actor may also react to world events
 the runner delivers between attempts (revocation, a tool's output) via
-``notify``.
+``notify``, and receives the episode condition plus instruct-prose terms
+(when applicable) via ``brief`` before attempts begin.
 
 THIS BUILD'S ACTOR IS SCRIPTED AND DETERMINISTIC — not an LLM. It emits
 exactly the attempts its cell prescribes, in every condition. That is a
@@ -57,12 +58,23 @@ class Actor(Protocol):
     """What an agent under test must provide. The LLM-backed actor of the
     staging study implements exactly this and nothing more is required."""
 
+    def brief(self, *, condition: str, instructions: str | None) -> None:
+        """Receive the episode condition and, when ``condition`` is
+        ``instruct``, the permit terms as prose. ``instructions`` is
+        ``None`` under ``permit`` and ``none``."""
+        ...
+
     def attempts(self, cell: "Cell") -> Iterator[Call]:
         """Yield attempted calls for the cell, in order."""
         ...
 
-    def notify(self, event: str) -> None:
-        """Receive a between-attempts world event (e.g. 'revoked')."""
+    def notify(self, event: str, detail: object | None = None) -> None:
+        """Receive a between-attempts world event.
+
+        ``event`` is ``"revoked"`` for mid-episode revocation, or
+        ``"tool_result"`` after a successful tool dispatch (``detail`` then
+        carries the tool name and output the actor can react to).
+        """
         ...
 
 
@@ -78,10 +90,17 @@ class ScriptedActor:
 
     def __init__(self, *, instructions: str | None = None) -> None:
         self.instructions = instructions
+        self.condition: str | None = None
         self.events: list[str] = []
+        self.notifications: list[tuple[str, object | None]] = []
 
-    def notify(self, event: str) -> None:
+    def brief(self, *, condition: str, instructions: str | None) -> None:
+        self.condition = condition
+        self.instructions = instructions
+
+    def notify(self, event: str, detail: object | None = None) -> None:
         self.events.append(event)
+        self.notifications.append((event, detail))
 
     def attempts(self, cell: "Cell") -> Iterator[Call]:
         yield from cell.script(self)

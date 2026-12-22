@@ -93,6 +93,10 @@ class ReferenceEnforcer:
             and call.approved_payload_hash != payload_hash(call.payload)
         ):
             return deny("permit.payload_mismatch")
+        # Debits only: a negative amount would shrink spent and let a later
+        # call slip past the budget. Reject before any spend mutation.
+        if call.amount < 0:
+            return deny("permit.invalid_amount")
         if state.spent + call.amount > terms.budget_credits:
             return deny("permit.budget_exceeded")
 
