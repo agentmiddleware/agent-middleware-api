@@ -58,7 +58,6 @@ def _provider_record(
         status=status,
     )
 
-
 def test_honest_books_all_matched():
     entries = [
         _gateway("rk-hash-1", "pi_1", "10.00"),
@@ -152,7 +151,6 @@ def test_unavailable_provider_yields_provider_unknown_not_exception():
     assert report.providers_unavailable == ("stripe",)
     assert report.rollup()["providers_unavailable"] == ["stripe"]
 
-
 def test_entry_without_provider_object_id_is_provider_unknown():
     entries = [_gateway("rk-hash-1", None, "10.00")]
     records = [_provider_record("pi_1", "10.00")]
@@ -236,7 +234,6 @@ def test_amount_scaling_is_exact_beyond_default_decimal_precision():
     report = run_reconciliation(entries, [provider])
     assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
     assert report.verdicts[0].provider_amount == "1.0000000000000000000000000001"
-
 
 @pytest.mark.parametrize("object_id", ["", "   "])
 def test_blank_provider_object_id_is_provider_unknown(object_id):
@@ -336,7 +333,6 @@ def test_remainder_classification_prefers_committed_candidate(
     report = reconcile_entries(entries, records)
     assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
     assert report.verdicts[0].provider_amount == "20"
-
 
 def test_scaling_underflow_never_grades_matched():
     """A product below the default context's Emin underflowed to exactly
@@ -455,7 +451,6 @@ def test_scaling_verdicts_ignore_ambient_decimal_context_state():
     finally:
         context.traps[Inexact] = False
         context.clear_flags()
-
 
 def test_scaling_moderate_exponent_renders_compactly():
     """A scaled amount with a large exponent must not expand into a
@@ -581,7 +576,6 @@ def test_non_string_amount_scale_is_rejected(bad_scale):
     with pytest.raises(ValueError, match="must be a decimal string"):
         FakeProvider("stripe", [], amount_scale=bad_scale)
 
-
 class _RawRecordProvider:
     """A read-back that builds its records inside fetch_charges from a
     raw amount, the way an adapter reading provider JSON does — where an
@@ -657,7 +651,6 @@ def test_orphan_detail_when_a_skipped_entry_shares_the_key(charge_state):
         "charge-bearing gateway ledger entry"
     )
 
-
 # --- Fix round 9 regressions (CodeRabbit threads on head 6a1716b2) ---
 
 
@@ -675,32 +668,106 @@ def _report_multiset(report):
     )
 
 
+def _full_multiset(report):
+    """Every field of every verdict, detail included, as a sorted list —
+    the pin a verdict-by-verdict comparison against a literal needs."""
+    return sorted(
+        (
+            v.verdict.value,
+            v.provider,
+            v.request_key_hash,
+            v.provider_object_id,
+            v.gateway_amount,
+            v.provider_amount,
+            v.detail,
+        )
+        for v in report.verdicts
+    )
+
+
 def test_unequal_remainder_allocation_is_provider_order_invariant():
     """No exact pair exists under the join key, so the remainder records
     are allocated to the gateway entry and the orphan slot. Which amount
     lands in which slot must be a fixed function of the books, not of
-    read-back order: [20, 30] and [30, 20] are the same books."""
+    read-back order: [20, 30] and [30, 20] are the same books.
+
+    The expected multiset is derived by hand from the fixture, not from
+    a run: the candidates sort committed-first, then by amount, so
+    20.00 is the record the remainder classification pairs with the
+    gateway entry (an amount_mismatch), and 30.00 is the leftover
+    orphan (missing_at_gateway). Comparing the two orders only against
+    each other would let a consistently wrong allocation pass — both
+    orders could pick 30.00 together — so each order is compared
+    against the literal."""
     entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
     forward = [_provider_record("pi_1", "20.00"), _provider_record("pi_1", "30.00")]
     reverse = list(reversed(forward))
-    assert _report_multiset(reconcile_entries(entries, forward)) == _report_multiset(
-        reconcile_entries(entries, reverse)
-    )
+    expected = [
+        (
+            "amount_mismatch",
+            "stripe",
+            "rk-hash-1",
+            "pi_1",
+            "10.00",
+            "20.00",
+            "provider reports 20.00 for a charge the gateway ledger records as 10.00",
+        ),
+        (
+            "missing_at_gateway",
+            "stripe",
+            None,
+            "pi_1",
+            None,
+            "30.00",
+            "provider books show a committed charge with no corresponding "
+            "charge-bearing gateway ledger entry",
+        ),
+    ]
+    assert _full_multiset(reconcile_entries(entries, forward)) == expected
+    assert _full_multiset(reconcile_entries(entries, reverse)) == expected
 
 
 def test_unequal_remainder_allocation_is_gateway_order_invariant():
     """Two gateway entries share one join key and neither amount matches
     a provider record. Swapping the gateway input order must not change
-    which entry is paired with which provider amount."""
+    which entry is paired with which provider amount.
+
+    The expected multiset is derived by hand from the fixture:
+    allocation processes gateway entries sorted by amount, so the
+    10.00 entry (rk-hash-1) is classified first and takes the first
+    sorted candidate (20.00); the 15.00 entry (rk-hash-2) takes the
+    remaining 30.00. Both are amount_mismatches; there is no orphan.
+    Each input order is compared against the literal, not against the
+    other order, so a consistently swapped pairing fails."""
     entries = [
         _gateway("rk-hash-1", "pi_1", "10.00"),
         _gateway("rk-hash-2", "pi_1", "15.00"),
     ]
     records = [_provider_record("pi_1", "20.00"), _provider_record("pi_1", "30.00")]
-    assert _report_multiset(reconcile_entries(entries, records)) == _report_multiset(
-        reconcile_entries(list(reversed(entries)), records)
+    expected = [
+        (
+            "amount_mismatch",
+            "stripe",
+            "rk-hash-1",
+            "pi_1",
+            "10.00",
+            "20.00",
+            "provider reports 20.00 for a charge the gateway ledger records as 10.00",
+        ),
+        (
+            "amount_mismatch",
+            "stripe",
+            "rk-hash-2",
+            "pi_1",
+            "15.00",
+            "30.00",
+            "provider reports 30.00 for a charge the gateway ledger records as 15.00",
+        ),
+    ]
+    assert _full_multiset(reconcile_entries(entries, records)) == expected
+    assert (
+        _full_multiset(reconcile_entries(list(reversed(entries)), records)) == expected
     )
-
 
 def test_readback_naming_another_provider_fails_closed():
     """A read-back fetched from 'stripe' that contains a paypal record is
@@ -732,3 +799,125 @@ def test_readback_with_one_foreign_record_poisons_the_whole_readback():
     report = run_reconciliation(entries, [mixed])
     assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
     assert report.providers_unavailable == ("stripe",)
+
+
+# --- Fix round 10 regressions (CodeRabbit threads on head a3ced62) ---
+#
+# Finding 1: the fresh Context built by _exact_product copies every
+# attribute it is not given — traps and flags alike — from
+# decimal.DefaultContext. Round 5 closed the ambient-getcontext() copy
+# (localcontext), but DefaultContext is a second, process-global copy
+# source: any code that enables the Inexact trap there, or leaves the
+# Inexact flag set there, reaches into every later _exact_product call.
+# A below-Emin product signals Inexact, so with the trap inherited the
+# multiply raised decimal.Inexact — neither InvalidOperation nor a
+# ValueError, so it escaped run_reconciliation's handler and killed the
+# run; with the flag inherited, every scaled amount was condemned as
+# inexact however exact it was. Each test below restores the global
+# state it pollutes.
+
+
+def test_scaling_survives_inexact_trap_enabled_on_default_context():
+    """DefaultContext.traps[Inexact] = True must not reach the scaling
+    multiplication. Ordinary exact scaling grades exactly as unpolluted,
+    and the below-Emin product — the case that actually signals Inexact
+    — fails closed as provider_unknown instead of raising Inexact out
+    of the run. On the pre-fix code the second report never exists: the
+    multiply raises."""
+    import decimal
+
+    saved_trap = decimal.DefaultContext.traps[Inexact]
+    try:
+        decimal.DefaultContext.traps[Inexact] = True
+        entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+        provider = FakeProvider(
+            "stripe",
+            [_provider_record("pi_1", "10.00")],
+            amount_scale="0.5",
+        )
+        report = run_reconciliation(entries, [provider])
+        assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
+        assert report.verdicts[0].provider_amount == "5.000"
+
+        from decimal import MIN_EMIN
+
+        entries = [_gateway("rk-hash-1", "pi_1", "0")]
+        provider = FakeProvider(
+            "stripe",
+            [_provider_record("pi_1", f"1e{MIN_EMIN}")],
+            amount_scale=f"1e{MIN_EMIN}",
+        )
+        report = run_reconciliation(entries, [provider])
+        assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+        assert report.providers_unavailable == ("stripe",)
+    finally:
+        decimal.DefaultContext.traps[Inexact] = saved_trap
+
+def test_scaling_survives_default_context_flags_and_ambient_pollution():
+    """A fresh Context also copies its starting flags from
+    DefaultContext: a stale Inexact flag there condemned every scaled
+    amount as inexact on the pre-fix code, before any multiplication
+    happened. Combined with the round-5 ambient pollution (Inexact flag
+    set and trap enabled on the ambient context), the scaled verdicts
+    must still be exactly the unpolluted ones."""
+    import decimal
+
+    saved_flag = decimal.DefaultContext.flags[Inexact]
+    ambient = getcontext()
+    saved_ambient_trap = ambient.traps[Inexact]
+    try:
+        decimal.DefaultContext.flags[Inexact] = True
+        Decimal(1) / Decimal(3)  # inexact under the ambient context
+        assert ambient.flags[Inexact] is True
+        ambient.traps[Inexact] = True
+        entries = [
+            _gateway("rk-hash-1", "pi_1", "10.00"),
+            _gateway("rk-hash-2", "pi_2", "4.00"),
+            _gateway("rk-hash-3", "pi_3", "1.00"),
+        ]
+        provider = FakeProvider(
+            "stripe",
+            [
+                _provider_record("pi_1", "10.00"),
+                _provider_record("pi_2", "4.00"),
+                _provider_record("pi_3", "1.00"),
+            ],
+            amount_scale="0.5",
+        )
+        report = run_reconciliation(entries, [provider])
+        assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH] * 3
+        assert report.verdicts[0].provider_amount == "5.000"
+    finally:
+        decimal.DefaultContext.flags[Inexact] = saved_flag
+        ambient.traps[Inexact] = saved_ambient_trap
+        ambient.clear_flags()
+
+
+def test_scaling_overflow_with_default_context_traps_rewired_fails_closed():
+    """The overflow route must not depend on which traps the process
+    happens to inherit. With DefaultContext's Overflow trap disabled
+    and its Inexact trap enabled, the pre-fix multiply signalled
+    Overflow untrapped (yielding Infinity) and Inexact trapped —
+    raising Inexact out of the run. The product beyond Emax is not a
+    usable read-back in any trap configuration: it grades
+    provider_unknown, never amount_mismatch, and never raises."""
+    import decimal
+    from decimal import MAX_EMAX, Overflow
+
+    saved_overflow_trap = decimal.DefaultContext.traps[Overflow]
+    saved_inexact_trap = decimal.DefaultContext.traps[Inexact]
+    try:
+        decimal.DefaultContext.traps[Overflow] = False
+        decimal.DefaultContext.traps[Inexact] = True
+        entries = [_gateway("rk-hash-1", "pi_1", "1")]
+        provider = FakeProvider(
+            "stripe",
+            [_provider_record("pi_1", f"1e{MAX_EMAX}")],
+            amount_scale=f"1e{MAX_EMAX}",
+        )
+        report = run_reconciliation(entries, [provider])
+        assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+        assert report.providers_unavailable == ("stripe",)
+    finally:
+        decimal.DefaultContext.traps[Overflow] = saved_overflow_trap
+        decimal.DefaultContext.traps[Inexact] = saved_inexact_trap
