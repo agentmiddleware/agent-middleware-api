@@ -25,6 +25,14 @@ Two behaviors are switchable so the same deployment answers both questions:
   treats that as unknown). That same row, completed with no effect, is
   ``not_executed``. No row at all — an invocation this database cannot prove
   it observed, including after the file is erased — is ``unknown``.
+* Tier-2 outcome attestation (optional). When
+  ``MCP_REFUND_PARTNER_RECEIPT_SIGNING_KEY_B64`` names a base64 Ed25519
+  seed held only by this process, a normally-returning call additionally
+  signs an outcome statement (tool, hash of the forwarded idempotency
+  key, provider label, effect id, amount, ``committed``) and returns it
+  in the result ``_meta`` under ``io.agentmiddleware/receiver_attestation``.
+  The key is this receiver's own: it is never the gateway's key, and no
+  attestation is emitted when the variable is unset.
 
 This is a synthetic fixture, not evidence of partner-owned customer validation.
 """
@@ -32,20 +40,72 @@ This is a synthetic fixture, not evidence of partner-owned customer validation.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import hmac
+import json
 import os
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import pydantic_core
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, TextContent
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 
 CONTROL_HEADER = "X-MCP-Refund-Control"
 REFUND_TOOL_NAME = "partner.refund"
+RECEIVER_ATTESTATION_META_KEY = "io.agentmiddleware/receiver_attestation"
+RECEIVER_PROVIDER_LABEL = "refund-partner"
+_RECEIVER_KEY_ID = os.environ.get(
+    "MCP_REFUND_PARTNER_RECEIPT_KEY_ID", "refund-partner-receipts-v1"
+)
+
+
+def _canonical_json(payload: dict[str, Any]) -> str:
+    """Canonical JSON for a flat string/None-valued statement dict.
+
+    This fixture deploys as a single standalone file (see
+    scripts/build_refund_partner_bundle.sh), so it cannot import the
+    gateway's signing helpers. For the outcome statement's value types
+    (strings and None only), the gateway's canonicalization reduces to
+    exactly this; a gateway-side test pins the byte equality.
+    """
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=True)
+
+
+def _load_receipt_signing_key() -> Any:
+    """This receiver's own Tier-2 signing key, or None when unconfigured.
+
+    The cryptography import is lazy so a keyless deployment of this
+    fixture never needs it.
+    """
+    configured = os.environ.get("MCP_REFUND_PARTNER_RECEIPT_SIGNING_KEY_B64", "")
+    if not configured:
+        return None
+    try:
+        seed = base64.b64decode(configured, validate=True)
+    except ValueError:
+        raise RuntimeError(
+            "MCP_REFUND_PARTNER_RECEIPT_SIGNING_KEY_B64 must be base64"
+        ) from None
+    if len(seed) != 32:
+        raise RuntimeError(
+            "MCP_REFUND_PARTNER_RECEIPT_SIGNING_KEY_B64 must decode to 32 bytes"
+        )
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey,
+    )
+
+    return Ed25519PrivateKey.from_private_bytes(seed)
+
+
+_RECEIPT_SIGNING_KEY = _load_receipt_signing_key()
 # The gateway's MCP_UPSTREAM_CALL_TIMEOUT_SECONDS defaults to 30 and is
 # configurable, so a hang must outlast that timeout by a wide margin to land in
 # delivery_uncertain deterministically instead of racing the response.
@@ -347,6 +407,39 @@ server = FastMCP(
 )
 
 
+def _attestation_meta(
+    *, effect_id: int, amount_cents: int, idempotency_key: str
+) -> dict[str, Any] | None:
+    """Sign this receiver's outcome statement for one committed effect.
+
+    Returns the ``_meta`` mapping for the tool result, or None when this
+    process holds no receipt signing key. The statement is signed over
+    the gateway's canonical JSON, byte for byte what the gateway-side
+    verifier will recompute from the statement it receives.
+    """
+    if _RECEIPT_SIGNING_KEY is None:
+        return None
+    statement = {
+        "tool": REFUND_TOOL_NAME,
+        "request_key_hash": hashlib.sha256(idempotency_key.encode()).hexdigest(),
+        "provider": RECEIVER_PROVIDER_LABEL,
+        "provider_object_id": str(effect_id),
+        "amount": str(amount_cents),
+        "effect_status": "committed",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    signature = base64.b64encode(
+        _RECEIPT_SIGNING_KEY.sign(_canonical_json(statement).encode())
+    ).decode()
+    return {
+        RECEIVER_ATTESTATION_META_KEY: {
+            "statement": statement,
+            "signature": signature,
+            "key_id": _RECEIVER_KEY_ID,
+        }
+    }
+
+
 @server.tool(
     name=REFUND_TOOL_NAME,
     description="Commit one countable refund effect (non-idempotent unless enabled)",
@@ -357,7 +450,7 @@ async def partner_refund(
     ctx: Context,
     after_effect: str = "none",
     hang_seconds: float = DEFAULT_HANG_SECONDS,
-) -> dict[str, Any]:
+) -> CallToolResult:
     if not refund_ref or len(refund_ref) > 512:
         raise ValueError("refund_ref must contain between 1 and 512 characters")
     if amount_cents <= 0 or amount_cents > 1_000_000:
@@ -397,13 +490,34 @@ async def partner_refund(
             raise RuntimeError("refund_partner_error_after_effect")
         if after_effect == "hang":
             await asyncio.sleep(hang_seconds)
-        return {
+        payload = {
             "refund_ref": refund_ref,
             "effect_id": result["effect_id"],
             "deduplicated": result["deduplicated"],
             "honor_idempotency": honor,
             "partner_pid": os.getpid(),
         }
+        # The content text mirrors what FastMCP builds for a plain dict
+        # return, so the gateway-visible payload is identical whether or
+        # not this process signs attestations; the attestation rides in
+        # _meta only. (The SDK's CallToolResult takes the alias kwarg:
+        # meta= would land in an ignored extra field, not on the wire.)
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=pydantic_core.to_json(
+                        payload, fallback=str, indent=2
+                    ).decode(),
+                )
+            ],
+            structuredContent=payload,
+            _meta=_attestation_meta(
+                effect_id=result["effect_id"],
+                amount_cents=amount_cents,
+                idempotency_key=idempotency_key,
+            ),
+        )
     finally:
         await asyncio.to_thread(_close_decision, invocation_id, idempotency_key)
 
