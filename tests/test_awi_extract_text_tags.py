@@ -347,7 +347,6 @@ def test_source_reference_after_incremental_feed_keeps_spelling() -> None:
     assert parser.text() == "before mid &amp next &#38 end &amp;"
 
 
-
 def test_nested_rawtext_reference_across_feeds_and_close() -> None:
     parser = _ScriptStyleStrippingTextExtractor(convert_charrefs=False)
     for chunk in (
