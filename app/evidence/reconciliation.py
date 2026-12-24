@@ -34,18 +34,24 @@ provider ledger. A charge that exists in a provider's books is evidence the
 charge happened; the absence of a ledger entry for a non-charge effect is
 not evidence about that effect at all.
 """
-
 from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import (
     MAX_EMAX,
     MIN_EMIN,
+    ROUND_HALF_EVEN,
+    Clamped,
     Context,
     Decimal,
+    DivisionByZero,
+    FloatOperation,
     Inexact,
     InvalidOperation,
     Overflow,
+    Rounded,
+    Subnormal,
+    Underflow,
 )
 from enum import Enum
 from typing import Iterable, Protocol, runtime_checkable
@@ -119,7 +125,6 @@ def _parse_amount(raw: str, *, field: str) -> Decimal:
         raise ValueError(f"{field} must be a finite decimal string, got {raw!r}")
     return value
 
-
 def _exact_product(left: Decimal, right: Decimal) -> Decimal:
     """Multiply two amounts exactly, whatever their precision or exponent.
 
@@ -145,9 +150,25 @@ def _exact_product(left: Decimal, right: Decimal) -> Decimal:
     unrelated action-invocation test does ambient inexact Decimal math
     before this module's tests run, and every scaled verdict came back
     ``provider_unknown``.) Ambient traps leak through a copy the same
-    way. A fresh :class:`~decimal.Context` starts with all flags clear
-    and the default traps, so the outcome is a pure function of the two
-    operands.
+    way.
+
+    A fresh context alone does not finish the job, because a context
+    copies every attribute it is not given — traps and starting flags
+    alike — from the decimal module's DefaultContext, which is just as
+    process-global: any code that enables a trap there, or leaves a
+    flag set there, reaches into this multiplication. A below-Emin
+    product signals Inexact, so an inherited Inexact trap made the
+    multiply raise decimal.Inexact — which is neither of the exceptions
+    the old code caught, nor a ValueError, so it escaped
+    ``run_reconciliation``'s handler and killed the whole run; an
+    inherited Inexact flag condemned every product before the multiply
+    even ran. So every attribute that can reach the multiplication is
+    set here: precision, exponent range, and rounding explicitly, the
+    trap for every signal a multiply can raise explicitly off, and the
+    flags cleared after construction. Failure is then read off the
+    result, never raised by it: a product beyond Emax comes back as
+    Infinity rather than raising Overflow, and the checks below route
+    it exactly where the trapped version went.
 
     A product that still cannot be represented exactly (operands already
     at those limits) is not a usable read-back: this raises
@@ -157,21 +178,36 @@ def _exact_product(left: Decimal, right: Decimal) -> Decimal:
     exception or, worse, rounding into a match.
     """
     precision = len(left.as_tuple().digits) + len(right.as_tuple().digits)
-    context = Context(prec=precision, Emax=MAX_EMAX, Emin=MIN_EMIN)
-    try:
-        product = context.multiply(left, right)
-    except (InvalidOperation, Overflow):
+    context = Context(
+        prec=precision,
+        Emax=MAX_EMAX,
+        Emin=MIN_EMIN,
+        rounding=ROUND_HALF_EVEN,
+        traps={
+            InvalidOperation: False,
+            DivisionByZero: False,
+            Overflow: False,
+            Underflow: False,
+            Subnormal: False,
+            Inexact: False,
+            Rounded: False,
+            Clamped: False,
+            FloatOperation: False,
+        },
+    )
+    context.clear_flags()
+    product = context.multiply(left, right)
+    if not product.is_finite():
         raise ProviderUnavailableError(
             "scaled provider amount is outside the representable "
             "range; the read-back cannot be trusted as exact"
-        ) from None
+        )
     if context.flags[Inexact] or (product == 0 and left != 0 and right != 0):
         raise ProviderUnavailableError(
             "scaled provider amount cannot be represented exactly; "
             "the read-back cannot be trusted as exact"
         )
     return product
-
 
 @dataclass(frozen=True)
 class GatewayLedgerEntry:
@@ -251,7 +287,6 @@ class ProviderReadback(Protocol):
     provider: str
 
     def fetch_charges(self) -> list[ProviderChargeRecord]: ...
-
 
 # Fixed-point rendering is the ordinary provider spelling, but it costs
 # one character per power of ten. Amounts whose fixed-point form would
@@ -357,7 +392,6 @@ class FakeProvider:
             )
         return scaled
 
-
 @dataclass(frozen=True)
 class EntryVerdict:
     """The reconciliation verdict for exactly one entry.
@@ -459,7 +493,6 @@ def reconcile_entries(
             charge_bearing.append(entry)
         else:
             skipped += 1
-
     # Allocation happens in a fixed order that is a function of the books
     # alone, never of input order: gateway entries are processed sorted
     # by (join key, amount, request-key hash) and each key's candidate
@@ -560,7 +593,6 @@ def reconcile_entries(
         providers_unavailable=tuple(sorted(unavailable)),
     )
 
-
 def _candidate_sort_key(record: ProviderChargeRecord) -> tuple:
     """Fixed allocation order for the records under one join key:
     committed charges first (they are the charges the provider's books
@@ -609,7 +641,6 @@ def _matched_verdict(
         gateway_amount=entry.amount,
         provider_amount=record.amount,
     )
-
 
 def _reconcile_gateway_entry(
     entry: GatewayLedgerEntry,
@@ -703,7 +734,6 @@ def _reconcile_gateway_entry(
             provider_amount=record.amount,
         )
     return _matched_verdict(entry, record)
-
 
 def run_reconciliation(
     gateway_entries: Iterable[GatewayLedgerEntry],
