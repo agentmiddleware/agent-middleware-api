@@ -675,7 +675,7 @@ def reconcile_entries(
     return ReconciliationReport(
         verdicts=tuple(verdicts),
         non_charge_entries_skipped=skipped,
-        providers_unavailable=tuple(sorted(unavailable)),
+        providers_unavailable=tuple(sorted(unavailable, key=_unavailable_sort_key)),
     )
 
 
@@ -691,6 +691,29 @@ def _candidate_sort_key(record: ProviderChargeRecord) -> tuple:
         record.amount,
         record.status.value,
     )
+
+
+def _unavailable_sort_key(name: str) -> tuple[int, str]:
+    """Total order for the report's unavailable-provider names.
+
+    The names are recorded verbatim from the adapters that failed —
+    :func:`run_reconciliation` appends each adapter's raw ``provider``
+    attribute, and adapter objects are not records, so no construction
+    validation ever sees the name. A malformed adapter can therefore
+    contribute a non-string name (``None`` when the name came out of a
+    payload that omitted it), and plain ``sorted`` over a string name
+    and ``None`` raises ``TypeError`` while the report is being
+    assembled — losing every provider's verdicts over the *ordering
+    of the failure list*. String names sort first, in plain string
+    order (for an all-string input the key reduces to the name itself,
+    so the ordering is exactly what plain ``sorted`` produced);
+    non-string names sort after them by their string form. The report
+    still carries the raw recorded names — only their order is made
+    total.
+    """
+    if isinstance(name, str):
+        return (0, name)
+    return (1, str(name))
 
 
 def _join_key(
