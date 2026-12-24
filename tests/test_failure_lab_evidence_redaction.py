@@ -226,7 +226,11 @@ def test_no_evidence_bundle_file_contains_an_unredacted_secret(
     }
     missing = expected_paths - set(written)
     assert not missing, f"expected bundle files missing: {sorted(missing)}"
-    assert any(path.startswith("receipts/") for path in written)
+    receipt_paths = sorted(path for path in written if path.startswith("receipts/"))
+    assert receipt_paths == [
+        "receipts/redacted_credential-0001.json",
+        "receipts/redacted_credential.json",
+    ]
 
     _assert_no_raw_secrets(written)
 
@@ -259,6 +263,20 @@ def test_no_evidence_bundle_file_contains_an_unredacted_secret(
         TEST_ID_SECRET not in scenario_id
         for scenario_id in manifest["reproduction"]["scenario_ids"]
     )
+    assert [entry["path"] for entry in manifest["receipts"]] == [
+        "receipts/redacted_credential.json",
+        "receipts/redacted_credential-0001.json",
+    ]
+    assert [entry["exported_portable_bundle"] for entry in manifest["receipts"]] == [
+        True,
+        False,
+    ]
+    placeholder = json.loads(written["receipts/redacted_credential-0001.json"])
+    assert placeholder == {
+        "error": "this is not a portable receipt bundle",
+        "supplied_type": "str",
+        "value": "not a mapping",
+    }
     # Manifest paths must still name the files that exist on disk.
     integrity = verify_bundle_integrity(result.directory)
     assert integrity.ok, integrity.problems
@@ -331,3 +349,81 @@ def test_string_seed_is_redacted_and_integer_seed_is_kept(
     assert int_environment["random_seed"] == PUBLIC_INTEGER_SEED
     assert int_environment["run"]["seed"] == PUBLIC_INTEGER_SEED
     assert verify_bundle_integrity(int_result.directory).ok
+
+
+def test_receipt_filename_collision_cannot_overwrite_evidence(tmp_path: Path) -> None:
+    receipts = {
+        "r_a-0003": {"receipt_id": "r_a-0003", "marker": 1},
+        "r_a-0004": {"receipt_id": "r_a-0004", "marker": 2},
+        "r?a": {"receipt_id": "r?a", "marker": 3},
+        "r/a": {"receipt_id": "r/a", "marker": 4},
+    }
+    result = build_evidence_bundle(
+        tmp_path / "bundle", [], receipts=receipts, include_environment_secrets=False
+    )
+    written = _bundle_bytes(result.directory)
+    paths = [entry["path"] for entry in result.manifest["receipts"]]
+    assert paths == [
+        "receipts/r_a-0003.json",
+        "receipts/r_a-0004.json",
+        "receipts/r_a.json",
+        "receipts/r_a-0005.json",
+    ]
+    assert [json.loads(written[path]) for path in paths] == list(receipts.values())
+    assert verify_bundle_integrity(result.directory).ok
+
+
+def test_receipt_filenames_are_portable_and_bounded(tmp_path: Path) -> None:
+    long_stem = "r" * 120
+    receipts = {
+        "Case": {"marker": 1},
+        "case": {"marker": 2},
+        long_stem + "a": {"marker": 3},
+        long_stem + "b": {"marker": 4},
+    }
+    result = build_evidence_bundle(
+        tmp_path / "bundle", [], receipts=receipts, include_environment_secrets=False
+    )
+    paths = [entry["path"] for entry in result.manifest["receipts"]]
+    assert paths == [
+        "receipts/Case.json",
+        "receipts/case-0001.json",
+        f"receipts/{long_stem}.json",
+        f"receipts/{long_stem[:115]}-0003.json",
+    ]
+    assert verify_bundle_integrity(result.directory).ok
+
+
+def test_integrity_rejects_duplicate_receipt_index_paths(tmp_path: Path) -> None:
+    result = build_evidence_bundle(
+        tmp_path / "bundle",
+        [],
+        receipts={"first": {"marker": 1}, "second": {"marker": 2}},
+        include_environment_secrets=False,
+    )
+    manifest = result.manifest
+    manifest["receipts"][1]["path"] = manifest["receipts"][0]["path"]
+    manifest_file = result.directory / "manifest.json"
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    report = verify_bundle_integrity(result.directory)
+    assert report.problems == ["receipts/first.json: duplicate receipt index path"]
+    assert not report.ok
+
+
+def test_integrity_rejects_duplicate_file_index_paths(tmp_path: Path) -> None:
+    result = build_evidence_bundle(
+        tmp_path / "bundle",
+        [],
+        receipts={"first": {"marker": 1}},
+        include_environment_secrets=False,
+    )
+    manifest = result.manifest
+    entry = next(
+        item for item in manifest["files"] if item["path"] == "receipts/first.json"
+    )
+    manifest["files"].append(entry.copy())
+    manifest_file = result.directory / "manifest.json"
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    report = verify_bundle_integrity(result.directory)
+    assert report.problems == ["receipts/first.json: duplicate file index path"]
+    assert not report.ok
