@@ -109,11 +109,21 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
         self._deferred: list[tuple[list[str], str, bool]] = []
         self._containers = _rawtext_containers_for(type(self))
         self._rcdata = _rcdata_containers_for(type(self))
+        self._reset_source_position()
+
+    def _reset_source_position(self) -> None:
+        # HTMLParser's rawdata buffer starts at getpos() just before feed/close.
+        # Retain a monotonic line cursor so resolving references cannot rescan
+        # every prior line for each reference in an untrusted document.
+        self._source_lineno, offset = self.getpos()
+        self._source_line_start = -offset
 
     def feed(self, data: str) -> None:
+        self._reset_source_position()
         super().feed(_normalize_script_style_end_tags(data))
 
     def close(self) -> None:
+        self._reset_source_position()
         super().close()
         self._flush_rawtext()
 
@@ -215,15 +225,13 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
     def _source_index(self) -> int:
         """Absolute index of the reference HTMLParser is currently reporting."""
         rawdata = self.rawdata
-        start = 0
-        line = 1
-        while line < self.lineno:
-            newline = rawdata.find("\n", start)
+        while self._source_lineno < self.lineno:
+            newline = rawdata.find("\n", max(0, self._source_line_start))
             if newline < 0:
                 return -1
-            start = newline + 1
-            line += 1
-        return start + self.offset
+            self._source_line_start = newline + 1
+            self._source_lineno += 1
+        return self._source_line_start + self.offset
 
     def _source_reference(self, fallback: str) -> str:
         """Return the reference as written, including a missing semicolon."""
