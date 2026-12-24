@@ -34,6 +34,7 @@ provider ledger. A charge that exists in a provider's books is evidence the
 charge happened; the absence of a ledger entry for a non-charge effect is
 not evidence about that effect at all.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -125,6 +126,7 @@ def _parse_amount(raw: str, *, field: str) -> Decimal:
         raise ValueError(f"{field} must be a finite decimal string, got {raw!r}")
     return value
 
+
 def _exact_product(left: Decimal, right: Decimal) -> Decimal:
     """Multiply two amounts exactly, whatever their precision or exponent.
 
@@ -209,6 +211,7 @@ def _exact_product(left: Decimal, right: Decimal) -> Decimal:
         )
     return product
 
+
 @dataclass(frozen=True)
 class GatewayLedgerEntry:
     """One charge-bearing line from the gateway's ledger.
@@ -287,6 +290,7 @@ class ProviderReadback(Protocol):
     provider: str
 
     def fetch_charges(self) -> list[ProviderChargeRecord]: ...
+
 
 # Fixed-point rendering is the ordinary provider spelling, but it costs
 # one character per power of ten. Amounts whose fixed-point form would
@@ -392,6 +396,7 @@ class FakeProvider:
             )
         return scaled
 
+
 @dataclass(frozen=True)
 class EntryVerdict:
     """The reconciliation verdict for exactly one entry.
@@ -493,6 +498,7 @@ def reconcile_entries(
             charge_bearing.append(entry)
         else:
             skipped += 1
+
     # Allocation happens in a fixed order that is a function of the books
     # alone, never of input order: gateway entries are processed sorted
     # by (join key, amount, request-key hash) and each key's candidate
@@ -593,6 +599,7 @@ def reconcile_entries(
         providers_unavailable=tuple(sorted(unavailable)),
     )
 
+
 def _candidate_sort_key(record: ProviderChargeRecord) -> tuple:
     """Fixed allocation order for the records under one join key:
     committed charges first (they are the charges the provider's books
@@ -641,6 +648,7 @@ def _matched_verdict(
         gateway_amount=entry.amount,
         provider_amount=record.amount,
     )
+
 
 def _reconcile_gateway_entry(
     entry: GatewayLedgerEntry,
@@ -734,6 +742,7 @@ def _reconcile_gateway_entry(
             provider_amount=record.amount,
         )
     return _matched_verdict(entry, record)
+
 
 def run_reconciliation(
     gateway_entries: Iterable[GatewayLedgerEntry],
