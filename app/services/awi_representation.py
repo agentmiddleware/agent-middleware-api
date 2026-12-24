@@ -29,6 +29,10 @@ _SCRIPT_STYLE_END_TAG = re.compile(
     r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>",
     re.IGNORECASE,
 )
+# HTMLParser reports the reference name only. Recover the source spelling so a
+# semicolonless ``&amp`` or ``&#38`` is not rewritten with a trailing semicolon.
+_NAMED_REFERENCE = re.compile(r"&[A-Za-z][-.A-Za-z0-9]*;?")
+_CHAR_REFERENCE = re.compile(r"&#(?:[0-9]+|[xX][0-9A-Fa-f]+);?")
 
 
 def _class_treats_tag_as_rawtext(tag: str) -> bool:
@@ -173,10 +177,10 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
         self._parts.append(" ")
 
     def handle_entityref(self, name: str) -> None:
-        self._handle_reference(f"&{name};")
+        self._handle_reference(self._source_reference(f"&{name};"))
 
     def handle_charref(self, name: str) -> None:
-        self._handle_reference(f"&#{name};")
+        self._handle_reference(self._source_reference(f"&#{name};"))
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
@@ -207,6 +211,31 @@ class _ScriptStyleStrippingTextExtractor(HTMLParser):
             self.set_cdata_mode(tag, escapable=escapable)
         except TypeError:
             self.set_cdata_mode(tag)
+
+    def _source_index(self) -> int:
+        """Absolute index of the reference HTMLParser is currently reporting."""
+        rawdata = self.rawdata
+        start = 0
+        line = 1
+        while line < self.lineno:
+            newline = rawdata.find("\n", start)
+            if newline < 0:
+                return -1
+            start = newline + 1
+            line += 1
+        return start + self.offset
+
+    def _source_reference(self, fallback: str) -> str:
+        """Return the reference as written, including a missing semicolon."""
+        index = self._source_index()
+        rawdata = self.rawdata
+        if index < 0 or not rawdata.startswith("&", index):
+            return fallback
+        pattern = (
+            _CHAR_REFERENCE if rawdata.startswith("&#", index) else _NAMED_REFERENCE
+        )
+        match = pattern.match(rawdata, index)
+        return match.group(0) if match else fallback
 
     def _handle_reference(self, raw: str) -> None:
         if self._skip_depth:

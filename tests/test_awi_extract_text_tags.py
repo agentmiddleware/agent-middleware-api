@@ -258,6 +258,25 @@ def test_rawtext_container_does_not_unescape_entities_twice() -> None:
     )
 
 
+def test_rawtext_container_keeps_semicolonless_references() -> None:
+    # Re-parsing raw container text must not rewrite ``&amp`` / ``&#38``
+    # into semicolon-terminated references.
+    if "iframe" not in HTMLParser.CDATA_CONTENT_ELEMENTS:
+        pytest.skip("this HTMLParser parses iframe as normal markup")
+    assert _text("<iframe>a &amp b &#38 c &#x26 d</iframe>") == (
+        "a &amp b &#38 c &#x26 d"
+    )
+    if "xmp" in HTMLParser.CDATA_CONTENT_ELEMENTS:
+        assert _text("<xmp>a &amp b</xmp>") == "a &amp b"
+    assert _text("<iframe>a &amp; b &#38; c</iframe>") == "a &amp; b &#38; c"
+
+
+def test_rcdata_still_unescapes_semicolonless_references_once() -> None:
+    if "title" not in getattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS", ()):
+        pytest.skip("this HTMLParser parses title as normal markup")
+    assert _text("<title>a &amp b &#38 c</title>") == "a & b & c"
+
+
 def test_self_closed_rcdata_keeps_escaped_script() -> None:
     if "title" not in getattr(HTMLParser, "RCDATA_CONTENT_ELEMENTS", ()):
         pytest.skip("this HTMLParser parses title as normal markup")
