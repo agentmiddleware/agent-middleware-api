@@ -313,3 +313,52 @@ def test_quoted_gt_in_script_end_tag_attribute_does_not_leak() -> None:
     # the following ``>``. Text after that completed closer stays visible.
     html = '<script>a</script foo=">">LEAK</script><p>after</p>'
     assert _text(html) == "LEAK after"
+
+
+def test_multiline_rawtext_reference_lookup_is_linear() -> None:
+    # Force the reparsing path even on legacy HTMLParser implementations.
+    # Counting find() calls is deterministic and avoids timing assumptions.
+    class CountingText(str):
+        newline_searches = 0
+
+        def find(self, sub: str, *args: int) -> int:
+            if sub == "\n":
+                type(self).newline_searches += 1
+            return super().find(sub, *args)
+
+    class CountingParser(_ScriptStyleStrippingTextExtractor):
+        def _source_index(self) -> int:
+            self.rawdata = CountingText(self.rawdata)
+            return super()._source_index()
+
+    parser = CountingParser(convert_charrefs=False)
+    parser.feed("before\n" + ("&amp\n" * 100) + "after")
+    parser.close()
+    assert parser.text() == "before " + ("&amp " * 100) + "after"
+    # A monotonic cursor advances once per newline, not once per reference.
+    assert CountingText.newline_searches == 100
+
+
+def test_source_reference_after_incremental_feed_keeps_spelling() -> None:
+    parser = _ScriptStyleStrippingTextExtractor(convert_charrefs=False)
+    parser.feed("before\nmid ")
+    parser.feed("&amp next\n&#38 end &amp;")
+    parser.close()
+    assert parser.text() == "before mid &amp next &#38 end &amp;"
+
+
+
+def test_nested_rawtext_reference_across_feeds_and_close() -> None:
+    parser = _ScriptStyleStrippingTextExtractor(convert_charrefs=False)
+    for chunk in (
+        "before\n<iframe>",
+        "<iframe>\n&amp",
+        " next&#38",
+        "</iframe>\n",
+        "&#x26 end</iframe>",
+        " &am",
+        "p",
+    ):
+        parser.feed(chunk)
+    parser.close()
+    assert parser.text() == "before &amp next&#38 &#x26 end &amp"
