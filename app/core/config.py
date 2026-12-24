@@ -334,7 +334,10 @@ class Settings(BaseSettings):
     # Empty (the default) means the tool has no status endpoint, so its
     # parked calls stay in manual review. Must share MCP_UPSTREAM_URL's
     # origin: the probe sends MCP_UPSTREAM_BEARER_TOKEN, and that credential
-    # never leaves the origin it was configured for.
+    # never leaves the origin it was configured for. The one endpoint serves
+    # every tool configured on this server: the reconcile worker builds one
+    # probe per tool binding (the primary tool plus any MCP_UPSTREAM_TOOLS
+    # entries) against it.
     MCP_UPSTREAM_STATUS_URL: str = ""
     MCP_UPSTREAM_STATUS_TIMEOUT_SECONDS: float = 10.0
     # Optional delivery_uncertain reconcile worker (off by default). It leases
