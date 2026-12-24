@@ -930,3 +930,77 @@ def test_scaling_overflow_with_default_context_traps_rewired_fails_closed():
     finally:
         decimal.DefaultContext.traps[Overflow] = saved_overflow_trap
         decimal.DefaultContext.traps[Inexact] = saved_inexact_trap
+
+
+# --- Fix round 11 regressions (Cursor Bugbot threads on head afbed055) ---
+#
+# Finding 1: ProviderChargeRecord accepted a raw string status at
+# construction (dataclasses do not enforce field types), and
+# reconciliation then dereferenced it — the candidate sort reads the
+# status value — raising AttributeError mid-run, which
+# run_reconciliation does not convert. The status is now validated in
+# __post_init__, so construction raises ValueError and the round-7
+# fail-closed route covers it: an adapter that builds such a record
+# inside fetch_charges grades its provider provider_unknown.
+
+
+@pytest.mark.parametrize("raw_status", ["charged", "failed"])
+def test_raw_string_status_is_rejected_at_construction(raw_status):
+    """A raw string status must raise ValueError at construction, on
+    either side of the committed split: "charged" would otherwise crash
+    the candidate sort, and "failed" would crash the remainder detail
+    that names the status — both mid-run, after verdicts have started.
+    On the pre-fix code construction succeeds silently and this test
+    fails with DID NOT RAISE."""
+    with pytest.raises(ValueError, match="status must be a ProviderChargeStatus"):
+        ProviderChargeRecord(
+            provider="stripe",
+            provider_object_id="pi_1",
+            amount="10.00",
+            status=raw_status,
+        )
+
+
+class _RawStatusProvider:
+    """A read-back that builds its records inside fetch_charges with a
+    raw string status, the way an adapter forwarding a status field
+    straight out of provider JSON would."""
+
+    provider = "stripe"
+
+    def fetch_charges(self):
+        return [
+            ProviderChargeRecord(
+                provider="stripe",
+                provider_object_id="pi_1",
+                amount="10.00",
+                status="charged",
+            )
+        ]
+
+
+def test_unbuildable_status_readback_grades_provider_unknown():
+    """A read-back whose records carry a raw string status cannot be
+    constructed faithfully, so it fails closed exactly like an
+    unbuildable amount (round 7): the provider is named unavailable and
+    its entries grade provider_unknown. On the pre-fix code the record
+    constructs fine inside fetch_charges and the AttributeError from
+    the candidate sort escapes run_reconciliation instead."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    report = run_reconciliation(entries, [_RawStatusProvider()])
+    assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+    assert report.providers_unavailable == ("stripe",)
+
+
+def test_valid_statuses_are_unaffected_by_construction_validation():
+    """Guard, not a regression: every ProviderChargeStatus member still
+    constructs, the committed split is unchanged (CHARGED is the only
+    committed status), and an ordinary honest book still matches. This
+    passes on the pre-fix code too — it pins what the new validation
+    must not break."""
+    for status in ProviderChargeStatus:
+        record = _provider_record("pi_1", "10.00", status=status)
+        assert record.is_committed_charge is (status is ProviderChargeStatus.CHARGED)
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    report = reconcile_entries(entries, [_provider_record("pi_1", "10.00")])
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
