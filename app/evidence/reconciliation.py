@@ -250,6 +250,18 @@ class ProviderChargeRecord:
     ``amount`` is a decimal string, exactly as reported; reconciliation —
     not the provider adapter — owns the comparison, so an adapter must not
     "helpfully" normalise amounts before handing records over.
+
+    ``status`` is type-checked at construction, for the same reason the
+    amount is parsed there: dataclasses do not enforce field types, and
+    reconciliation consumes the status by identity (the committed-charge
+    check) and by attribute (its value, in the candidate sort order). A
+    raw string status — exactly what an adapter reading provider JSON
+    might pass — would survive construction and then crash the run
+    mid-reconciliation with an AttributeError that
+    :func:`run_reconciliation` does not convert. Raising ``ValueError``
+    here instead routes it through the same fail-closed path as an
+    unbuildable amount: an adapter that constructs such a record inside
+    ``fetch_charges`` grades its provider ``provider_unknown``.
     """
 
     provider: str
@@ -259,6 +271,10 @@ class ProviderChargeRecord:
 
     def __post_init__(self) -> None:
         _parse_amount(self.amount, field="amount")
+        if not isinstance(self.status, ProviderChargeStatus):
+            raise ValueError(
+                f"status must be a ProviderChargeStatus, got {self.status!r}"
+            )
 
     @property
     def amount_decimal(self) -> Decimal:
