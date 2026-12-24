@@ -1298,3 +1298,96 @@ def test_valid_constructions_are_unaffected_by_boundary_completion():
         Verdict.PROVIDER_UNKNOWN,
         Verdict.MATCHED,
     ]
+
+
+# --- Fix round 14 regressions (Cursor Bugbot thread on head 9b3f840) ---
+#
+# Rounds 12–13 validated every ProviderChargeRecord and
+# GatewayLedgerEntry field at construction, but the unavailable-
+# provider names recorded in the report never pass a constructor:
+# run_reconciliation appends each failed adapter's raw .provider
+# attribute verbatim, and reconcile_entries assembles the report with
+# tuple(sorted(unavailable)). One malformed name alone cannot crash
+# that sort, but two names of unorderable types can — None (an adapter
+# whose name came out of a payload that omitted it) beside the string
+# "adyen" raises TypeError at the sort, the exception escapes
+# run_reconciliation, and every provider in the run loses its report.
+# The direct reconcile_entries route with a caller-supplied
+# unavailable_providers=[None, "adyen"] crashes identically. The sort
+# now uses a key that orders string names first, in plain string
+# order, and non-string names after them by their string form, so the
+# ordering is total; the tuple still carries the raw recorded names,
+# and all-string ordering is exactly what it was.
+
+
+def test_mixed_none_and_string_unavailable_names_complete():
+    """reconcile_entries with unavailable names None and "adyen"
+    completes and records both names, strings first. On the pre-fix
+    code the report assembly's sorted() raises TypeError ('<' not
+    supported between instances of 'str' and 'NoneType') and no
+    report is produced at all."""
+    report = reconcile_entries([], [], unavailable_providers=[None, "adyen"])
+    assert report.verdicts == ()
+    assert report.providers_unavailable == ("adyen", None)
+
+
+def test_mixed_int_and_string_unavailable_names_complete_in_any_order():
+    """An int name beside a string name completes the same way, and
+    the recorded order does not depend on the order the names were
+    supplied in. On the pre-fix code both calls raise the sort
+    TypeError."""
+    for names in ([123, "adyen"], ["adyen", 123]):
+        report = reconcile_entries([], [], unavailable_providers=names)
+        assert report.providers_unavailable == ("adyen", 123)
+
+
+def test_failing_adapters_with_malformed_names_still_report():
+    """Two failing adapters, one naming itself None, fail closed as
+    data: both names are recorded unavailable and the run completes,
+    so the stripe entry grades provider_unknown instead of the whole
+    run dying. FakeProvider does not validate the name it is given,
+    which is the malformed shape — an adapter object whose .provider
+    came out of a payload that omitted it. On the pre-fix code the
+    TypeError from the unavailable sort escapes run_reconciliation."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    failing = [
+        FakeProvider(None, available=False),
+        FakeProvider("adyen", available=False),
+    ]
+    report = run_reconciliation(entries, failing)
+    assert [v.verdict for v in report.verdicts] == [Verdict.PROVIDER_UNKNOWN]
+    assert report.providers_unavailable == ("adyen", None)
+
+
+def test_malformed_failing_adapters_beside_a_healthy_adapter_keep_its_report():
+    """The None-named failing adapter beside a healthy stripe adapter
+    still returns the healthy provider's report: the entry matches and
+    both failed names are recorded. (The second failing adapter is
+    what trips the pre-fix sort — a lone malformed name never could.)
+    On the pre-fix code the TypeError escapes run_reconciliation and
+    the healthy provider gets no report."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    healthy = FakeProvider("stripe", [_provider_record("pi_1", "10.00")])
+    failing = [
+        FakeProvider(None, available=False),
+        FakeProvider("adyen", available=False),
+    ]
+    report = run_reconciliation(entries, [*failing, healthy])
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
+    assert report.providers_unavailable == ("adyen", None)
+
+
+def test_unavailable_name_ordering_guards():
+    """Guards, not regressions: these pass on the pre-fix code too and
+    pin what the new sort key must not change. All-string names keep
+    exactly their plain string order, and a lone malformed name is
+    recorded raw, as the sole element."""
+    report = reconcile_entries(
+        [], [], unavailable_providers=["stripe", "adyen", "paypal"]
+    )
+    assert report.providers_unavailable == ("adyen", "paypal", "stripe")
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    healthy = FakeProvider("stripe", [_provider_record("pi_1", "10.00")])
+    report = run_reconciliation(entries, [FakeProvider(None, available=False), healthy])
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
+    assert report.providers_unavailable == (None,)
