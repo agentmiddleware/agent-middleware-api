@@ -58,6 +58,7 @@ def _provider_record(
         status=status,
     )
 
+
 def test_honest_books_all_matched():
     entries = [
         _gateway("rk-hash-1", "pi_1", "10.00"),
@@ -151,6 +152,7 @@ def test_unavailable_provider_yields_provider_unknown_not_exception():
     assert report.providers_unavailable == ("stripe",)
     assert report.rollup()["providers_unavailable"] == ["stripe"]
 
+
 def test_entry_without_provider_object_id_is_provider_unknown():
     entries = [_gateway("rk-hash-1", None, "10.00")]
     records = [_provider_record("pi_1", "10.00")]
@@ -234,6 +236,7 @@ def test_amount_scaling_is_exact_beyond_default_decimal_precision():
     report = run_reconciliation(entries, [provider])
     assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
     assert report.verdicts[0].provider_amount == "1.0000000000000000000000000001"
+
 
 @pytest.mark.parametrize("object_id", ["", "   "])
 def test_blank_provider_object_id_is_provider_unknown(object_id):
@@ -333,6 +336,7 @@ def test_remainder_classification_prefers_committed_candidate(
     report = reconcile_entries(entries, records)
     assert [v.verdict for v in report.verdicts] == [Verdict.AMOUNT_MISMATCH]
     assert report.verdicts[0].provider_amount == "20"
+
 
 def test_scaling_underflow_never_grades_matched():
     """A product below the default context's Emin underflowed to exactly
@@ -451,6 +455,7 @@ def test_scaling_verdicts_ignore_ambient_decimal_context_state():
     finally:
         context.traps[Inexact] = False
         context.clear_flags()
+
 
 def test_scaling_moderate_exponent_renders_compactly():
     """A scaled amount with a large exponent must not expand into a
@@ -576,6 +581,7 @@ def test_non_string_amount_scale_is_rejected(bad_scale):
     with pytest.raises(ValueError, match="must be a decimal string"):
         FakeProvider("stripe", [], amount_scale=bad_scale)
 
+
 class _RawRecordProvider:
     """A read-back that builds its records inside fetch_charges from a
     raw amount, the way an adapter reading provider JSON does — where an
@@ -650,6 +656,7 @@ def test_orphan_detail_when_a_skipped_entry_shares_the_key(charge_state):
         "provider books show a committed charge with no corresponding "
         "charge-bearing gateway ledger entry"
     )
+
 
 # --- Fix round 9 regressions (CodeRabbit threads on head 6a1716b2) ---
 
@@ -769,6 +776,7 @@ def test_unequal_remainder_allocation_is_gateway_order_invariant():
         _full_multiset(reconcile_entries(list(reversed(entries)), records)) == expected
     )
 
+
 def test_readback_naming_another_provider_fails_closed():
     """A read-back fetched from 'stripe' that contains a paypal record is
     not a faithful stripe read-back, and it is certainly not a paypal
@@ -852,6 +860,7 @@ def test_scaling_survives_inexact_trap_enabled_on_default_context():
         assert report.providers_unavailable == ("stripe",)
     finally:
         decimal.DefaultContext.traps[Inexact] = saved_trap
+
 
 def test_scaling_survives_default_context_flags_and_ambient_pollution():
     """A fresh Context also copies its starting flags from
