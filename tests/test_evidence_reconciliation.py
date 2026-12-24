@@ -1004,3 +1004,297 @@ def test_valid_statuses_are_unaffected_by_construction_validation():
     entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
     report = reconcile_entries(entries, [_provider_record("pi_1", "10.00")])
     assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
+
+
+# --- Fix round 12 regressions (CodeRabbit thread on head 6558118) ---
+#
+# ProviderChargeRecord validated its amount and its status at
+# construction but not provider_object_id: a None (or otherwise
+# non-string) id was accepted silently, and a read-back mixing a None
+# id with a string id under one provider then raised TypeError in the
+# orphan sort inside reconcile_entries — escaping run_reconciliation,
+# so no provider got a report at all. The id is now validated in
+# __post_init__ like the other fields, so construction raises
+# ValueError and an adapter building such a record inside
+# fetch_charges fails closed to provider_unknown (rounds 7 and 11
+# route). Blank strings are deliberately NOT rejected: they cannot
+# crash anything (a blank-id provider record grades
+# missing_at_gateway as an orphan today, data rather than an
+# exception), and gateway-side blank entry ids are already unjoinable
+# by the _join_key guard — rejecting them here would change verdict
+# semantics, not close a crash.
+
+
+@pytest.mark.parametrize("bad_object_id", [None, 123])
+def test_non_string_provider_object_id_is_rejected_at_construction(bad_object_id):
+    """A None or non-string provider_object_id must raise ValueError
+    at construction: it is the join key, and reconciliation sorts and
+    compares it as a string. On the pre-fix code construction succeeds
+    silently and this test fails with DID NOT RAISE."""
+    with pytest.raises(ValueError, match="provider_object_id must be a str"):
+        ProviderChargeRecord(
+            provider="stripe",
+            provider_object_id=bad_object_id,
+            amount="10.00",
+            status=ProviderChargeStatus.CHARGED,
+        )
+
+
+class _NoneIdProvider:
+    """A read-back that builds its records inside fetch_charges, one
+    with a None provider_object_id — the shape an adapter produces
+    when the provider's JSON omits the id field for a charge."""
+
+    provider = "stripe"
+
+    def fetch_charges(self):
+        return [
+            ProviderChargeRecord(
+                provider="stripe",
+                provider_object_id=None,
+                amount="10.00",
+                status=ProviderChargeStatus.CHARGED,
+            ),
+            ProviderChargeRecord(
+                provider="stripe",
+                provider_object_id="pi_1",
+                amount="10.00",
+                status=ProviderChargeStatus.CHARGED,
+            ),
+        ]
+
+
+def test_none_object_id_readback_grades_provider_unknown():
+    """A read-back containing a None-id record cannot be constructed
+    faithfully, so it fails closed like an unbuildable amount or
+    status: the provider is named unavailable and its entries grade
+    provider_unknown — and the run still completes, so a healthy
+    second provider reconciles normally. On the pre-fix code the
+    TypeError from the orphan sort escapes run_reconciliation and
+    this test fails with that escape."""
+    entries = [
+        _gateway("rk-hash-1", "pi_1", "10.00"),
+        _gateway("rk-hash-2", "adyen_1", "2.50", provider="adyen"),
+    ]
+    healthy = FakeProvider(
+        "adyen", [_provider_record("adyen_1", "2.50", provider="adyen")]
+    )
+    report = run_reconciliation(entries, [_NoneIdProvider(), healthy])
+    assert [v.verdict for v in report.verdicts] == [
+        Verdict.PROVIDER_UNKNOWN,
+        Verdict.MATCHED,
+    ]
+    assert report.providers_unavailable == ("stripe",)
+
+
+def test_string_object_ids_with_spaces_are_unaffected():
+    """Guard, not a regression: ordinary string ids — including ids
+    with spaces inside or around the meaningful characters, which are
+    just spellings the join must match exactly — still construct and
+    reconcile. This passes on the pre-fix code too; it pins that the
+    new validation rejects only non-strings, never unusual strings."""
+    entries = [_gateway("rk-hash-1", "pi_1 ", "10.00")]
+    records = [_provider_record("pi_1 ", "10.00")]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
+
+
+# --- Fix round 13 regressions (construction-boundary completion) ---
+#
+# Round 12 closed ProviderChargeRecord.provider_object_id, but an
+# independent sibling-field sweep of that head found the construction
+# boundary still incomplete: four more fields accepted wrong-typed
+# values at construction and crashed reconcile_entries instead.
+# ProviderChargeRecord.provider non-string (None, a number, bytes)
+# cannot be ordered against the string provider names in the orphan
+# sort, and an unhashable provider raises at the grouping insert —
+# both TypeErrors escape run_reconciliation via the adapter route.
+# GatewayLedgerEntry.provider_object_id non-string (an int, a bool)
+# raises AttributeError in the join key's blank check, and
+# GatewayLedgerEntry.request_key_hash None / tool non-string raise
+# TypeError in the allocation sort when the preceding fields tie;
+# gateway entries never pass the fetch_charges catch, so those
+# exceptions escape run_reconciliation outright. All four fields are
+# now validated in __post_init__, like the fields before them.
+# request_key_hash is validated str-only: unlike the gateway object
+# id it is a required field with no absent case — no code in the tree
+# constructs an entry without one, and the only None request_key_hash
+# in the module is on EntryVerdict, where it is documented.
+# charge_state is deliberately still not validated (round 11:
+# decision-log ChargeState members are legitimate by-value inputs),
+# and neither is the gateway entry's provider name, for which the
+# sweep found no crash.
+
+
+@pytest.mark.parametrize("bad_provider", [None, 123, b"stripe"])
+def test_non_string_provider_name_is_rejected_at_construction(bad_provider):
+    """A None, numeric or bytes provider name must raise ValueError
+    at construction: the name is half the join key and a sort key in
+    the orphan pass, which orders records by (provider,
+    provider_object_id) across every provider in the run. On the
+    pre-fix code construction succeeds silently and this test fails
+    with DID NOT RAISE."""
+    with pytest.raises(ValueError, match="provider must be a str"):
+        ProviderChargeRecord(
+            provider=bad_provider,
+            provider_object_id="pi_1",
+            amount="10.00",
+            status=ProviderChargeStatus.CHARGED,
+        )
+
+
+class _NoneNameProvider:
+    """A read-back that names itself None and builds its records with
+    a None provider inside fetch_charges — the shape an adapter
+    produces when the provider name comes out of the same payload as
+    the records and the field is missing. Naming itself None matters:
+    a read-back whose records name a different provider than itself is
+    already caught by the foreign-provider check, so its records only
+    reach reconciliation when the names agree."""
+
+    provider = None
+
+    def fetch_charges(self):
+        return [
+            ProviderChargeRecord(
+                provider=None,
+                provider_object_id="pi_1",
+                amount="10.00",
+                status=ProviderChargeStatus.CHARGED,
+            )
+        ]
+
+
+def test_none_provider_name_readback_fails_closed():
+    """A read-back whose records carry a None provider name cannot be
+    constructed faithfully, so it fails closed like an unbuildable
+    amount, status or object id: the provider is named unavailable and
+    a healthy second provider still reconciles normally. On the
+    pre-fix code the records construct fine inside fetch_charges and
+    the TypeError from the orphan sort ('<' not supported between
+    instances of 'str' and 'NoneType') escapes run_reconciliation."""
+    entries = [_gateway("rk-hash-1", "pi_1", "10.00")]
+    healthy = FakeProvider("stripe", [_provider_record("pi_1", "10.00")])
+    report = run_reconciliation(entries, [_NoneNameProvider(), healthy])
+    assert [v.verdict for v in report.verdicts] == [Verdict.MATCHED]
+    assert report.providers_unavailable == (None,)
+
+
+@pytest.mark.parametrize("bad_object_id", [123, True])
+def test_non_string_gateway_object_id_is_rejected_at_construction(bad_object_id):
+    """An int or bool gateway provider_object_id must raise ValueError
+    at construction: the join key calls .strip() on it for the blank
+    check. None remains legitimate — an entry that lacks an id
+    reconciles to provider_unknown. On the pre-fix code construction
+    succeeds silently and this test fails with DID NOT RAISE."""
+    with pytest.raises(ValueError, match="provider_object_id must be a str or None"):
+        _gateway("rk-hash-1", bad_object_id, "10.00")
+
+
+def test_int_gateway_object_id_fails_at_construction_not_inside_the_run():
+    """The pre-fix crash shape: an entry carrying an int object id,
+    reconciled against a healthy provider. Gateway entries never pass
+    the fetch_charges catch, so the AttributeError from the join key's
+    blank check ('int' object has no attribute 'strip') escaped
+    run_reconciliation and no provider got a report. The entry now
+    raises ValueError where it is built, before any run is attempted —
+    on the pre-fix code this test fails with the AttributeError escape
+    itself."""
+    healthy = FakeProvider("stripe", [_provider_record("pi_1", "10.00")])
+    with pytest.raises(ValueError, match="provider_object_id must be a str or None"):
+        entries = [_gateway("rk-hash-1", 123, "10.00")]
+        run_reconciliation(entries, [healthy])
+
+
+@pytest.mark.parametrize("bad_hash", [None, 123])
+def test_non_string_request_key_hash_is_rejected_at_construction(bad_hash):
+    """A None or non-string request_key_hash must raise ValueError at
+    construction: the hash is a field of the allocation sort tuple,
+    and unlike the gateway object id it has no legitimate absent case.
+    On the pre-fix code construction succeeds silently and this test
+    fails with DID NOT RAISE."""
+    with pytest.raises(ValueError, match="request_key_hash must be a str"):
+        GatewayLedgerEntry(
+            request_key_hash=bad_hash,
+            tool="payments.charge",
+            provider="stripe",
+            amount="10.00",
+            charge_state=ChargeState.CHARGED,
+            provider_object_id="pi_1",
+        )
+
+
+def test_none_request_key_hash_fails_at_construction_not_in_the_sort():
+    """The pre-fix crash shape: two charge-bearing entries under one
+    join key with equal amount value and spelling, one hash None and
+    one a string — the allocation sort reached the hash and raised
+    TypeError ('<' not supported between instances of 'str' and
+    'NoneType'), escaping run_reconciliation's caller. The None-hash
+    entry now raises ValueError at construction — on the pre-fix code
+    this test fails with the TypeError escape itself."""
+    with pytest.raises(ValueError, match="request_key_hash must be a str"):
+        entries = [
+            _gateway(None, "pi_1", "10.00"),
+            _gateway("rk-hash-2", "pi_1", "10.00"),
+        ]
+        reconcile_entries(entries, [_provider_record("pi_1", "10.00")])
+
+
+@pytest.mark.parametrize("bad_tool", [None, 123])
+def test_non_string_tool_is_rejected_at_construction(bad_tool):
+    """A None or non-string tool must raise ValueError at
+    construction: the tool is the last field of the allocation sort
+    tuple before the input index, so it is compared whenever two
+    entries tie on join key, amount and request-key hash. On the
+    pre-fix code construction succeeds silently and this test fails
+    with DID NOT RAISE."""
+    with pytest.raises(ValueError, match="tool must be a str"):
+        GatewayLedgerEntry(
+            request_key_hash="rk-hash-1",
+            tool=bad_tool,
+            provider="stripe",
+            amount="10.00",
+            charge_state=ChargeState.CHARGED,
+            provider_object_id="pi_1",
+        )
+
+
+def test_none_tool_fails_at_construction_not_in_the_sort():
+    """The pre-fix crash shape: two entries identical in join key,
+    amount value and spelling, and request-key hash, one tool None —
+    the allocation sort reached the tool and raised TypeError. The
+    None-tool entry now raises ValueError at construction — on the
+    pre-fix code this test fails with the TypeError escape itself."""
+
+    def entry(tool):
+        return GatewayLedgerEntry(
+            request_key_hash="rk-hash-1",
+            tool=tool,
+            provider="stripe",
+            amount="10.00",
+            charge_state=ChargeState.CHARGED,
+            provider_object_id="pi_1",
+        )
+
+    with pytest.raises(ValueError, match="tool must be a str"):
+        entries = [entry(None), entry("payments.refund")]
+        reconcile_entries(entries, [_provider_record("pi_1", "10.00")])
+
+
+def test_valid_constructions_are_unaffected_by_boundary_completion():
+    """Guard, not a regression: the constructions that were always
+    legitimate still work and grade exactly as before — a gateway
+    entry with no object id grades provider_unknown, an ordinary entry
+    and record match, and string spellings are untouched throughout.
+    This passes on the pre-fix code too; it pins what the new
+    validations must not reject."""
+    entries = [
+        _gateway("rk-hash-1", None, "10.00"),
+        _gateway("rk-hash-2", "pi_2", "2.50"),
+    ]
+    records = [_provider_record("pi_2", "2.50")]
+    report = reconcile_entries(entries, records)
+    assert [v.verdict for v in report.verdicts] == [
+        Verdict.PROVIDER_UNKNOWN,
+        Verdict.MATCHED,
+    ]
