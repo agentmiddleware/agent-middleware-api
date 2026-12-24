@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
 
+
+logger = logging.getLogger(__name__)
 
 _GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _BUILD_SHA_FILE = Path("/app/.build_commit_sha")
@@ -36,7 +39,10 @@ def get_build_commit_sha() -> str | None:
         try:
             candidates.append(_BUILD_SHA_FILE.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001, S110 -- build-metadata probe is best-effort; absence falls back to the default metadata below
-            pass
+            logger.warning(
+                "build metadata probe could not read the baked SHA file",
+                exc_info=True,
+            )
 
     # Do NOT read BUILD_COMMIT_SHA from env - it may be a stale service variable
     # If neither Railway env nor baked file is available, return None

@@ -1,49 +1,48 @@
-"""The publish-mcp workflow holds registry publishing credentials, so the
-mcp-publisher binary it downloads must be pinned and checksum verified."""
+"""Publish-mcp in this API repo is fail-closed (SEL-851).
+
+Canonical MCP Registry publishing lives in agentmiddleware/agent-middleware.
+This workflow must refuse to download or run mcp-publisher here so a second
+manifest cannot ship under the wrong package name. If a future change restores
+a binary download, reintroduce pinned version + checksum assertions.
+"""
+
+from __future__ import annotations
 
 import re
 
 WORKFLOW_PATH = ".github/workflows/publish-mcp.yml"
+CANONICAL_PACKAGE = "io.github.agentmiddleware/agent-middleware"
 
 
-def _workflow():
+def _workflow() -> str:
     with open(WORKFLOW_PATH, encoding="utf-8") as handle:
         return handle.read()
 
 
-def test_no_latest_download_url():
+def test_no_latest_download_url() -> None:
     """The binary must not be fetched from a floating latest release."""
     assert "releases/latest/download" not in _workflow()
 
 
-def test_download_uses_pinned_version():
-    """The download URL must reference a pinned release version."""
+def test_workflow_does_not_download_mcp_publisher() -> None:
+    """Fail-closed path must not fetch mcp-publisher (no pin needed)."""
     workflow = _workflow()
-    assert "releases/download/" in workflow
-    assert re.search(r"MCP_PUBLISHER_VERSION:\s*v\d+\.\d+\.\d+", workflow)
+    assert "releases/download/" not in workflow
+    assert "MCP_PUBLISHER_VERSION" not in workflow
+    assert "mcp-publisher publish" not in workflow
+    assert "Install mcp-publisher" not in workflow
 
 
-def test_checksum_verified_before_extraction():
-    """The downloaded archive must pass a SHA-256 check before extraction."""
+def test_workflow_refuses_publish_from_this_repository() -> None:
+    """Tags / workflow_dispatch here must exit non-zero with the canonical name."""
     workflow = _workflow()
-    install_step = workflow.split("Install mcp-publisher", 1)[1]
-    verify_at = install_step.find("sha256sum -c")
-    extract_at = install_step.find("tar xz")
-    assert verify_at != -1
-    assert extract_at != -1
-    assert verify_at < extract_at
+    assert "Refuse publish from this repository" in workflow
+    assert "exit 1" in workflow
+    assert CANONICAL_PACKAGE in workflow
+    assert "agentmiddleware/agent-middleware/server.json" in workflow
 
 
-def test_pinned_hashes_are_well_formed():
-    """Both pinned architecture hashes must be full SHA-256 hex digests."""
-    workflow = _workflow()
-    hashes = re.findall(r"MCP_PUBLISHER_SHA256_\w+:\s*([0-9a-f]+)", workflow)
-    assert len(hashes) >= 2
-    for digest in hashes:
-        assert len(digest) == 64
-
-
-def test_no_floating_action_refs():
+def test_no_floating_action_refs() -> None:
     """No step may track a floating branch or major-version action ref."""
     for line in _workflow().splitlines():
         stripped = line.strip()

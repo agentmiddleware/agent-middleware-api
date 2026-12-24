@@ -127,7 +127,9 @@ def test_action_migration_retains_legacy_and_blocks_authority_loss(
         )
         assert db.execute(
             "SELECT * FROM receipts WHERE receipt_id='legacy'"
-        ).fetchone() == (*receipt_before, *([None] * 6))
+        ).fetchone() == (*receipt_before, *([None] * 7))
+        # Seven trailing NULLs: the six action-binding fields (042) plus
+        # langfuse_trace_id (051), each appended after the legacy row shape.
         for table in ("permits", "receipts"):
             cols = {r[1]: r for r in db.execute(f"PRAGMA table_info({table})")}
             assert all(name in cols and cols[name][3] == 0 for name in FIELDS)
@@ -163,6 +165,12 @@ def test_action_migration_retains_legacy_and_blocks_authority_loss(
                 == ACTION_REVISION
             )
             for table, rows in retained.items():
+                if table == "receipts":
+                    # 051's downgrade runs before the chain rests on 042 and
+                    # drops the additive langfuse_trace_id column (NULL on
+                    # every row here), so the rested rows carry one fewer
+                    # trailing value than the rows captured at head.
+                    rows = [row[:-1] for row in rows]
                 assert db.execute(f"SELECT * FROM {table}").fetchall() == rows
     with sqlite3.connect(path) as db:
         for table in CONTENT_TABLES:
