@@ -222,6 +222,25 @@ class GatewayLedgerEntry:
     when the gateway knows it; matching is impossible without it, and an
     entry that lacks one reconciles to ``provider_unknown``, not to a
     guess. ``amount`` is a decimal string.
+
+    The fields reconciliation consumes as strings are type-checked at
+    construction, for the same reason the amount is parsed there:
+    dataclasses do not enforce field types, and the join key and the
+    allocation sort consume ``provider_object_id``, ``request_key_hash``
+    and ``tool`` as strings — a non-string survives construction and
+    then crashes the run mid-reconciliation (an AttributeError from the
+    join key's blank check, a TypeError from the allocation sort), and
+    gateway entries never pass the ``fetch_charges`` catch that
+    converts provider-side construction failures into verdicts, so the
+    exception escapes :func:`run_reconciliation` outright. Raising
+    ``ValueError`` here fails fast at the gateway's own construction
+    site instead: a wrong-typed ledger field is a bug in the code
+    building the entry, and it surfaces there rather than as a crashed
+    reconciliation. ``provider_object_id`` may be ``None`` — an entry
+    that lacks one is legitimate and reconciles to
+    ``provider_unknown`` — but ``request_key_hash`` may not: it is a
+    required field with no absent case, and every entry carries the
+    hash of the request that produced it.
     """
 
     request_key_hash: str
@@ -233,6 +252,19 @@ class GatewayLedgerEntry:
 
     def __post_init__(self) -> None:
         _parse_amount(self.amount, field="amount")
+        if not isinstance(self.request_key_hash, str):
+            raise ValueError(
+                f"request_key_hash must be a str, got {self.request_key_hash!r}"
+            )
+        if not isinstance(self.tool, str):
+            raise ValueError(f"tool must be a str, got {self.tool!r}")
+        if self.provider_object_id is not None and not isinstance(
+            self.provider_object_id, str
+        ):
+            raise ValueError(
+                "provider_object_id must be a str or None, "
+                f"got {self.provider_object_id!r}"
+            )
 
     @property
     def amount_decimal(self) -> Decimal:
@@ -262,6 +294,31 @@ class ProviderChargeRecord:
     here instead routes it through the same fail-closed path as an
     unbuildable amount: an adapter that constructs such a record inside
     ``fetch_charges`` grades its provider ``provider_unknown``.
+
+    ``provider_object_id`` is type-checked at construction for the same
+    reason: it is the join key, and reconciliation compares and sorts
+    it as a string. A ``None`` id — what an adapter gets when the
+    provider's JSON omits the field — would survive construction and
+    then raise a TypeError in the orphan sort when it met a string id
+    under the same provider, escaping :func:`run_reconciliation` and
+    leaving every provider in the run without a report. Raising
+    ``ValueError`` here routes it through the same fail-closed path as
+    an unbuildable amount or status. Blank strings are not rejected:
+    they sort and compare like any other string, and a blank-id record
+    grades ``missing_at_gateway`` as an orphan rather than crashing —
+    only a non-string is unrepresentable as a join key.
+
+    ``provider`` is type-checked at construction for the same reason:
+    it is half of the join key, and the orphan pass orders the
+    surviving records by ``(provider, provider_object_id)``, so a
+    non-string provider — ``None`` when the provider's JSON omits the
+    name, a number, bytes — cannot be ordered against the string names
+    of the other providers in the run and raises TypeError there,
+    while an unhashable one raises it at the grouping insert. Either
+    way the exception escapes :func:`run_reconciliation` and every
+    provider in the run loses its report. Raising ``ValueError`` here
+    routes it through the same fail-closed path as an unbuildable
+    amount, status or object id.
     """
 
     provider: str
@@ -275,6 +332,12 @@ class ProviderChargeRecord:
             raise ValueError(
                 f"status must be a ProviderChargeStatus, got {self.status!r}"
             )
+        if not isinstance(self.provider_object_id, str):
+            raise ValueError(
+                f"provider_object_id must be a str, got {self.provider_object_id!r}"
+            )
+        if not isinstance(self.provider, str):
+            raise ValueError(f"provider must be a str, got {self.provider!r}")
 
     @property
     def amount_decimal(self) -> Decimal:
