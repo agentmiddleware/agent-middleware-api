@@ -310,6 +310,14 @@ class Settings(BaseSettings):
     MCP_UPSTREAM_URL: str = ""
     MCP_UPSTREAM_TOOL_NAME: str = ""
     MCP_UPSTREAM_PUBLIC_TOOL_ID: str = ""
+    # Additional tools exposed by the SAME upstream MCP server, as a JSON
+    # array of {"tool_name": ..., "public_tool_id": ...} objects. Empty (the
+    # default) keeps the historical single-tool behavior exactly: only
+    # MCP_UPSTREAM_TOOL_NAME / MCP_UPSTREAM_PUBLIC_TOOL_ID are registered.
+    # Every listed tool is governed independently (own public tool id, own
+    # permit scope, own dispatch attempts) but shares the upstream URL,
+    # bearer token, timeouts, and MCP_UPSTREAM_CREDITS_PER_CALL.
+    MCP_UPSTREAM_TOOLS: str = ""
     MCP_UPSTREAM_BEARER_TOKEN: SecretStr = SecretStr("")
     MCP_UPSTREAM_CREDITS_PER_CALL: Decimal = Decimal("0")
     MCP_UPSTREAM_CONNECT_TIMEOUT_SECONDS: float = 5.0
@@ -326,7 +334,10 @@ class Settings(BaseSettings):
     # Empty (the default) means the tool has no status endpoint, so its
     # parked calls stay in manual review. Must share MCP_UPSTREAM_URL's
     # origin: the probe sends MCP_UPSTREAM_BEARER_TOKEN, and that credential
-    # never leaves the origin it was configured for.
+    # never leaves the origin it was configured for. The one endpoint serves
+    # every tool configured on this server: the reconcile worker builds one
+    # probe per tool binding (the primary tool plus any MCP_UPSTREAM_TOOLS
+    # entries) against it.
     MCP_UPSTREAM_STATUS_URL: str = ""
     MCP_UPSTREAM_STATUS_TIMEOUT_SECONDS: float = 10.0
     # Optional delivery_uncertain reconcile worker (off by default). It leases
