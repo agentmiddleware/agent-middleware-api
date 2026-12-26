@@ -22,6 +22,43 @@ Verifier presence semantics (fix round 1, Bugbot Medium on PR #877): `receiver_s
 
 Verifier semantics (fix round 3, independent second-opinion review on PR #877): the verifier also checks the receiver's `effect_status` against the gateway's `decision` (`agreement_effect_status` — PASS only for allow+`committed` or non-allow+`not_committed`, FAIL otherwise, `not_checked` when no receiver statement exists), and the report's `to_dict()` surfaces `gateway_decision` and `receiver_effect_status` next to the axes; agreement axes report `not_checked`, not a vacuous PASS, when both statements omit the field; `PermitDecisionRecord.from_dict` parses `replayed` strictly (a non-boolean value raises rather than coercing, so hand-edited JSONL cannot silently inflate replay counts).
 
+## Tier-2 wiring slice (2026-12-24)
+
+The prototype above is now wired to a real receiver in the repo's
+test/staging context: AMW's own financial-tools receiver (the
+refund-partner fixture, `tests/support/mcp_refund_partner_app.py`),
+reached through the governed upstream-MCP dispatch path.
+
+- **Receiver side.** When the receiver process holds its own signing
+  key (`MCP_REFUND_PARTNER_RECEIPT_SIGNING_KEY_B64`, a seed that exists
+  only in the receiver's environment), a normally-returning call signs
+  its outcome statement and returns it in the result `_meta` under
+  `io.agentmiddleware/receiver_attestation`. Unset: no attestation,
+  behavior unchanged. The fixture still deploys standalone; the
+  signing code is self-contained in the fixture file.
+- **Gateway side.** The upstream adapter extracts the attestation from
+  `_meta` with bounded shape checks (the provider-request-id
+  pattern). After a successful dispatch's Tier-0 receipt is written,
+  `app/services/tier2_cosigned.py` builds the gateway decision
+  statement (its receipt hash is the SHA-256 of the Tier-0 receipt's
+  exact signing input), signs the statement and the pair with the
+  gateway's active key, and persists the co-signed receipt as a
+  chained audit event (`evidence.tier2_cosigned_receipt`) linked to
+  the receipt and dispatch attempt. No database migration: the audit
+  events table already exists.
+- **Custody enforcement.** With `TIER2_RECEIVER_PUBLIC_KEY_B64`
+  configured, the gateway refuses to counter-sign when that key
+  equals the gateway's own active public key (same-key custody) or
+  when the receiver's signature does not verify against it.
+- **Flag.** `TIER2_COSIGNED_RECEIPTS_ENABLED` defaults to false; with
+  it off, nothing changes. A wiring failure never fails the invoke.
+  A receiver that issues no statement produces a persisted receipt
+  whose receiver statement is `absent`, surfaced as such.
+- **Claim ladder unchanged.** This wiring proves the deployment
+  mechanics in a test/staging context with fixture keys. Production
+  receipts remain Tier 0 until a production deployment runs a real
+  receiver with genuinely separate key custody.
+
 ## Claim ladder — what this slice unlocks
 
 **Nothing.** Per roadmap §5, this slice unlocks no new public claim:

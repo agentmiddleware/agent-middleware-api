@@ -27,6 +27,14 @@ service in the **staging** environment only.
   returns at most 1000 rows; `count` is the true total, `returned` is the row
   count, and `truncated` says whether rows were cut. All `/__stress/*` routes
   require the `X-MCP-Refund-Control` header.
+- Tier-2 outcome attestation (optional): with
+  `MCP_REFUND_PARTNER_RECEIPT_SIGNING_KEY_B64` set to a base64 Ed25519 seed
+  held only by this service, a normally-returning call signs an outcome
+  statement with that key and returns it in the result `_meta` under
+  `io.agentmiddleware/receiver_attestation` (`MCP_REFUND_PARTNER_RECEIPT_KEY_ID`
+  labels the key, default `refund-partner-receipts-v1`). The gateway
+  counter-signs it into a Tier-2 co-signed receipt only when its
+  `TIER2_COSIGNED_RECEIPTS_ENABLED` flag is on. Unset: no attestation.
 - `POST /status` is the delivery-uncertain status probe. It uses the same
   bearer as `/mcp` (`MCP_REFUND_PARTNER_BEARER_TOKEN`). Body
   `{"tool","invocation_id","idempotency_key"}`. An effect row for that

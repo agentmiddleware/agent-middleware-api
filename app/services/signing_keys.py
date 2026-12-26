@@ -419,6 +419,23 @@ class SigningKeyService:
         key = await self.ensure_active_key()
         return await self.sign_payload_with_key_id(payload, key.key_id)
 
+    async def sign_canonical_payload(self, payload: dict[str, Any]) -> tuple[str, str]:
+        """Sign a payload exactly as given, with the active key.
+
+        Returns the base64 signature and the key id. Unlike sign_payload,
+        no envelope fields (alg, kid, payload_hash) are injected: the
+        signature covers the canonical JSON of the payload alone. That
+        plain convention is what the evidence package's offline verifier
+        checks for Tier-2 co-signed receipts, whose statements are small
+        by construction, so the KMS envelope threshold guarded in
+        sign_payload_with_key_id does not apply here.
+        """
+        key = await self.ensure_active_key()
+        signer = self._load_private_key()
+        message = canonical_json(payload).encode()
+        signature = await self._off_loop(signer.sign, message)
+        return base64.b64encode(signature).decode(), key.key_id
+
     async def validate_prepared_signing_key(
         self,
         key_id: str,

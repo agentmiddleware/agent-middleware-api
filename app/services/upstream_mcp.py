@@ -9,6 +9,7 @@ between refundable setup failures and an externally ambiguous tool call.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import ipaddress
 import json
@@ -145,6 +146,21 @@ class UpstreamMcpResponseRejectedError(UpstreamMcpError):
 
 
 @dataclass(frozen=True)
+class ReceiverAttestation:
+    """A Tier-2 receiver's signed outcome statement, carried in ``_meta``.
+
+    The statement dict is the exact mapping the receiver signed (its
+    canonical-JSON form is what the signature covers); the adapter only
+    checks its shape and bounds. Semantic validation — and the decision
+    to counter-sign — belongs to the Tier-2 wiring service.
+    """
+
+    statement: dict[str, Any]
+    signature: str
+    key_id: str
+
+
+@dataclass(frozen=True)
 class UpstreamMcpResult:
     """Canonical, bounded representation of one upstream MCP result."""
 
@@ -156,6 +172,9 @@ class UpstreamMcpResult:
     # Upstream-reported request id from CallToolResult `_meta`; not part of
     # ``payload``/``canonical_json``/``response_hash``.
     provider_request_id: str | None = None
+    # Tier-2 receiver attestation from CallToolResult `_meta`; not part of
+    # ``payload``/``canonical_json``/``response_hash`` either.
+    receiver_attestation: ReceiverAttestation | None = None
 
 
 _PROVIDER_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._:/@+=-]{1,128}\Z")
@@ -169,6 +188,81 @@ def extract_provider_request_id(meta: Any, meta_key: str) -> str | None:
     if type(value) is not str or not _PROVIDER_REQUEST_ID_PATTERN.fullmatch(value):
         return None
     return value
+
+
+_RECEIVER_STATEMENT_FIELDS = frozenset(
+    {
+        "tool",
+        "request_key_hash",
+        "provider",
+        "provider_object_id",
+        "amount",
+        "effect_status",
+        "timestamp",
+    }
+)
+_REQUEST_KEY_HASH_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
+_RECEIVER_EFFECT_STATUSES = frozenset({"committed", "not_committed", "unknown"})
+
+
+def _bounded_meta_string(value: Any, max_length: int) -> bool:
+    return type(value) is str and 1 <= len(value) <= max_length
+
+
+def extract_receiver_attestation(
+    meta: Any, meta_key: str
+) -> ReceiverAttestation | None:
+    """Return a shape-checked receiver attestation from ``_meta`` or None.
+
+    Anything malformed — wrong types, missing or extra statement fields,
+    an unknown effect status, an oversized or non-base64 signature — is
+    treated as no attestation at all. A malformed attestation must never
+    reject the upstream response: the call already happened, and the
+    Tier-2 layer records the statement as absent instead.
+    """
+    if not meta_key or not isinstance(meta, dict):
+        return None
+    value = meta.get(meta_key)
+    if not isinstance(value, dict):
+        return None
+    statement = value.get("statement")
+    signature = value.get("signature")
+    key_id = value.get("key_id")
+    if not isinstance(statement, dict) or set(statement) != _RECEIVER_STATEMENT_FIELDS:
+        return None
+    if not _bounded_meta_string(statement["tool"], 128):
+        return None
+    request_key_hash = statement["request_key_hash"]
+    if type(request_key_hash) is not str or not _REQUEST_KEY_HASH_PATTERN.fullmatch(
+        request_key_hash
+    ):
+        return None
+    if not _bounded_meta_string(statement["provider"], 128):
+        return None
+    provider_object_id = statement["provider_object_id"]
+    if provider_object_id is not None and not _bounded_meta_string(
+        provider_object_id, 256
+    ):
+        return None
+    amount = statement["amount"]
+    if amount is not None and not _bounded_meta_string(amount, 64):
+        return None
+    if statement["effect_status"] not in _RECEIVER_EFFECT_STATUSES:
+        return None
+    if not _bounded_meta_string(statement["timestamp"], 64):
+        return None
+    if type(signature) is not str or len(signature) > 128:
+        return None
+    try:
+        if len(base64.b64decode(signature, validate=True)) != 64:
+            return None
+    except (ValueError, TypeError):
+        return None
+    if type(key_id) is not str or not _PROVIDER_REQUEST_ID_PATTERN.fullmatch(key_id):
+        return None
+    return ReceiverAttestation(
+        statement=dict(statement), signature=signature, key_id=key_id
+    )
 
 
 class UpstreamMcpReturnedError(UpstreamMcpError):
@@ -1066,6 +1160,10 @@ class UpstreamMcpAdapter:
             provider_request_id=extract_provider_request_id(
                 dumped.get("_meta"),
                 get_settings().MCP_UPSTREAM_PROVIDER_REQUEST_ID_META_KEY,
+            ),
+            receiver_attestation=extract_receiver_attestation(
+                dumped.get("_meta"),
+                get_settings().MCP_UPSTREAM_RECEIVER_ATTESTATION_META_KEY,
             ),
         )
 
