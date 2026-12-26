@@ -1,0 +1,81 @@
+name: "Copilot Setup Steps"
+
+# Pre-install Python deps (and optional Postgres) before Copilot cloud agent /
+# code review sessions that run on GitHub Actions. Must stay on the default
+# branch to take effect. Zero paid/larger runners — ubuntu-latest only.
+#
+# Docs: https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/customize-the-agent-environment
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+  pull_request:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+
+jobs:
+  # Job name MUST be exactly `copilot-setup-steps` or Copilot ignores it.
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+
+    # Match CI postgres_trust so Copilot can run dialect-sensitive trust tests
+    # without rediscovering Postgres setup. Image via Public ECR (SEL-849).
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: trust_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            requirements-dev.txt
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y rsync
+
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install -r requirements-dev.txt
+          .venv/bin/pip install -e ./b2a_sdk
+          .venv/bin/pip install \
+            pytest pytest-asyncio anyio httpx \
+            ruff==0.9.0 mypy
+
+      - name: Smoke-check environment
+        env:
+          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/trust_ci
+        run: |
+          .venv/bin/python -c \
+            "import fastapi, sqlalchemy, pytest; print('imports ok')"
+          .venv/bin/ruff --version
+          .venv/bin/mypy --version
+          pg_isready -h localhost -p 5432 -U postgres
