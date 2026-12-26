@@ -154,6 +154,7 @@ def validate_trust_mode_config(
     enable_demo_tenant: bool = False,
     signing_backend: str = "env",
     signing_kms_key_id: str = "",
+    api_key_pepper: str = "",
 ) -> None:
     """Refuse unsafe deploy postures in production-like environments.
 
@@ -173,6 +174,16 @@ def validate_trust_mode_config(
             violations.append(
                 "TRUST_MODE_ENABLED must be true in production-like environments "
                 "(permit validation cannot be disabled)"
+            )
+        # Wallet-less owner identities (and new API-key digests) must not fall
+        # back to unpeppered SHA-256 in production-like boots. Whitespace-only
+        # is treated as unset; require at least 32 UTF-8 bytes after strip.
+        configured_pepper = (api_key_pepper or "").strip()
+        if len(configured_pepper.encode("utf-8")) < 32:
+            violations.append(
+                "API_KEY_PEPPER must be set to at least 32 bytes (after strip) "
+                "in production-like environments (wallet-less owner identities "
+                "must not use unpeppered SHA-256)"
             )
         configured_signing_key = (signing_private_key_b64 or "").strip()
         if signing_backend == "aws_kms":
@@ -347,6 +358,11 @@ def validate_trust_mode_guardrails(settings: Settings) -> None:
         enable_demo_tenant=settings.ENABLE_DEMO_TENANT,
         signing_backend=settings.TRUST_SIGNING_BACKEND,
         signing_kms_key_id=settings.TRUST_SIGNING_KMS_KEY_ID,
+        api_key_pepper=(
+            settings.API_KEY_PEPPER.get_secret_value()
+            if hasattr(settings.API_KEY_PEPPER, "get_secret_value")
+            else str(settings.API_KEY_PEPPER or "")
+        ),
     )
 
 
