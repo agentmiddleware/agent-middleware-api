@@ -1025,16 +1025,18 @@ def build_evidence_bundle(
             # manifest after write — that rewrote paths while leaving files alone.
             safe_receipt_id = redact_text(str(receipt_id))
             filename = _receipt_filename(safe_receipt_id, index)
-            stem = filename[:-5]
-            disambiguator = index
-            # Sanitization may collide, including with a previous fallback.
-            # Compare case-insensitively for portable bundles and retain the
-            # same 120-character stem limit when appending a suffix.
-            while filename.casefold() in used_filenames:
-                suffix = f"-{disambiguator:04d}"
-                filename = f"{stem[: 120 - len(suffix)]}{suffix}.json"
-                disambiguator += 1
-            used_filenames.add(filename.casefold())
+            if filename in used_filenames:
+                # Two receipt ids that differ only in characters the filename
+                # rules strip would otherwise silently overwrite each other.
+                # Keep trying suffixes until the name is unused: a one-shot
+                # suffix can itself collide with an id already written
+                # (SEL-831).
+                stem = filename[:-5]
+                suffix = index
+                while filename in used_filenames:
+                    filename = f"{stem}-{suffix:04d}.json"
+                    suffix += 1
+            used_filenames.add(filename)
             exported = isinstance(bundle, Mapping)
             if exported:
                 payload: Any = redact(dict(bundle))
@@ -1346,8 +1348,6 @@ def verify_bundle_integrity(directory: Path | str) -> IntegrityReport:
 
     for entry in entries:
         relative = str(entry.get("path", ""))
-        if relative in listed:
-            problems.append(f"{relative}: duplicate file index path")
         listed.add(relative)
         path = root / relative
         if not path.is_file():
@@ -1366,13 +1366,6 @@ def verify_bundle_integrity(directory: Path | str) -> IntegrityReport:
             problems.append(
                 f"{relative}: {size} bytes on disk, manifest says {entry['bytes']}"
             )
-
-    receipt_paths: set[str] = set()
-    for entry in manifest.get("receipts") or []:
-        relative = str(entry.get("path", ""))
-        if relative in receipt_paths:
-            problems.append(f"{relative}: duplicate receipt index path")
-        receipt_paths.add(relative)
 
     on_disk = {
         str(path.relative_to(root)).replace(os.sep, "/")

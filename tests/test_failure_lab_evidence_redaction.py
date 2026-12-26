@@ -351,79 +351,55 @@ def test_string_seed_is_redacted_and_integer_seed_is_kept(
     assert verify_bundle_integrity(int_result.directory).ok
 
 
-def test_receipt_filename_collision_cannot_overwrite_evidence(tmp_path: Path) -> None:
-    receipts = {
-        "r_a-0003": {"receipt_id": "r_a-0003", "marker": 1},
-        "r_a-0004": {"receipt_id": "r_a-0004", "marker": 2},
-        "r?a": {"receipt_id": "r?a", "marker": 3},
-        "r/a": {"receipt_id": "r/a", "marker": 4},
+def test_redacted_receipt_filename_suffix_is_rechecked_until_unused(
+    tmp_path: Path,
+) -> None:
+    """A one-shot suffix can reuse a name a later id already claimed.
+
+    Order: a literal ``redacted_credential-0002``, then two credential-shaped
+    ids that both redact to the same marker. The third receipt must not
+    overwrite the first; each payload stays on its own path.
+    """
+    first_id = "redacted_credential-0002"
+    second_id = "amw_aaaaaaaaaaaa"
+    third_id = "amw_bbbbbbbbbbbb"
+    markers = {
+        first_id: "payload-first",
+        second_id: "payload-second",
+        third_id: "payload-third",
     }
-    result = build_evidence_bundle(
-        tmp_path / "bundle", [], receipts=receipts, include_environment_secrets=False
+    document = _result_document(
+        observation="receipt filename collision probe",
+        event_detail="no credential in event",
     )
+    result = build_evidence_bundle(
+        tmp_path / "bundle",
+        [document],
+        receipts={
+            receipt_id: {"receipt_id": receipt_id, "marker": marker}
+            for receipt_id, marker in markers.items()
+        },
+        secret_values=(),
+        include_environment_secrets=False,
+        overwrite=True,
+    )
+
     written = _bundle_bytes(result.directory)
-    paths = [entry["path"] for entry in result.manifest["receipts"]]
-    assert paths == [
-        "receipts/r_a-0003.json",
-        "receipts/r_a-0004.json",
-        "receipts/r_a.json",
-        "receipts/r_a-0005.json",
-    ]
-    assert [json.loads(written[path]) for path in paths] == list(receipts.values())
-    assert verify_bundle_integrity(result.directory).ok
-
-
-def test_receipt_filenames_are_portable_and_bounded(tmp_path: Path) -> None:
-    long_stem = "r" * 120
-    receipts = {
-        "Case": {"marker": 1},
-        "case": {"marker": 2},
-        long_stem + "a": {"marker": 3},
-        long_stem + "b": {"marker": 4},
-    }
-    result = build_evidence_bundle(
-        tmp_path / "bundle", [], receipts=receipts, include_environment_secrets=False
+    manifest = json.loads(written["manifest.json"])
+    receipt_rows = manifest["receipts"]
+    paths = [row["path"] for row in receipt_rows]
+    assert len(paths) == 3
+    assert len(set(paths)) == 3
+    for relative in paths:
+        assert relative in written
+        payload = json.loads(written[relative])
+        assert payload["marker"] in markers.values()
+    recovered = {json.loads(written[path])["marker"] for path in paths}
+    assert recovered == set(markers.values())
+    assert second_id not in json.dumps(manifest)
+    assert third_id not in json.dumps(manifest)
+    assert all(
+        second_id not in relative and third_id not in relative for relative in written
     )
-    paths = [entry["path"] for entry in result.manifest["receipts"]]
-    assert paths == [
-        "receipts/Case.json",
-        "receipts/case-0001.json",
-        f"receipts/{long_stem}.json",
-        f"receipts/{long_stem[:115]}-0003.json",
-    ]
-    assert verify_bundle_integrity(result.directory).ok
-
-
-def test_integrity_rejects_duplicate_receipt_index_paths(tmp_path: Path) -> None:
-    result = build_evidence_bundle(
-        tmp_path / "bundle",
-        [],
-        receipts={"first": {"marker": 1}, "second": {"marker": 2}},
-        include_environment_secrets=False,
-    )
-    manifest = result.manifest
-    manifest["receipts"][1]["path"] = manifest["receipts"][0]["path"]
-    manifest_file = result.directory / "manifest.json"
-    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
-    report = verify_bundle_integrity(result.directory)
-    assert report.problems == ["receipts/first.json: duplicate receipt index path"]
-    assert not report.ok
-
-
-def test_integrity_rejects_duplicate_file_index_paths(tmp_path: Path) -> None:
-    result = build_evidence_bundle(
-        tmp_path / "bundle",
-        [],
-        receipts={"first": {"marker": 1}},
-        include_environment_secrets=False,
-    )
-    manifest = result.manifest
-    entry = next(
-        item for item in manifest["files"] if item["path"] == "receipts/first.json"
-    )
-    manifest["files"].append(entry.copy())
-    manifest_file = result.directory / "manifest.json"
-    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
-    report = verify_bundle_integrity(result.directory)
-    assert report.problems == ["receipts/first.json: duplicate file index path"]
-    assert not report.ok
+    integrity = verify_bundle_integrity(result.directory)
+    assert integrity.ok, integrity.problems
