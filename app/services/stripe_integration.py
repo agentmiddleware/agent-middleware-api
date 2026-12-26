@@ -29,6 +29,10 @@ from ..core.time import utc_now
 from ..core.resilience import run_with_write_conflict_retry
 from ..schemas.billing import AlertSeverity, AlertType, WalletStatus
 from .agent_money import WalletNotFoundError
+from .stripe_webhook_verification import (
+    StripeWebhookVerificationError,
+    verify_stripe_webhook_event,
+)
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -292,17 +296,15 @@ class StripeIntegration:
 
         Returns:
             True if processed successfully, False on signature failure
-        Raises:
-            ValueError: For unhandled event types
         """
         try:
-            event = stripe.Webhook.construct_event(
+            event = verify_stripe_webhook_event(
                 payload,
                 sig_header,
                 settings.STRIPE_WEBHOOK_SECRET.get_secret_value(),
+                endpoint="stripe",
             )
-        except (ValueError, stripe.SignatureVerificationError) as e:
-            logger.error(f"Invalid Stripe signature: {e}")
+        except StripeWebhookVerificationError:
             return False
 
         # The refund handler is dispatched separately because it also needs the
@@ -322,6 +324,17 @@ class StripeIntegration:
             )
         elif event_type in handler_map:
             await handler_map[event_type](event_object)
+        elif isinstance(event_type, str) and event_type.startswith(
+            "identity.verification_session."
+        ):
+            # Stripe sends Identity events to whichever endpoint is
+            # subscribed to them — commonly this one, not the separate
+            # /stripe/identity endpoint. The signature is already verified
+            # above, so hand the event to the KYC service instead of
+            # silently acking it unprocessed.
+            from .kyc_service import get_kyc_service
+
+            await get_kyc_service().process_event(event)
         else:
             logger.debug(f"Ignoring unhandled event type: {event_type}")
 
