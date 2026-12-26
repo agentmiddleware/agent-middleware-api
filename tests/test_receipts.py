@@ -262,7 +262,9 @@ async def test_dynamic_forbidden_field_denial_signs_stable_reason_without_charge
 
     assert response.status_code == 200, response.text
     error = response.json()["error"]
-    assert error["message"] == f"permit_forbidden_field:{unsafe_field_name}"
+    # SEL-832: the wire message is the stable code. Denial details may still
+    # name the field; the signed receipt must not.
+    assert error["message"] == "permit_forbidden_field"
     receipt = error["data"]["receipt"]
     assert receipt["reason_code"] == "permit_forbidden_field"
     assert receipt["ledger_entry_id"] is None

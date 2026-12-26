@@ -311,9 +311,11 @@ async def test_governed_refund_failure_keeps_refund_store_text_server_side(
     assert resp.status_code == 200
     error = resp.json()["error"]
     assert error["code"] == -32603
-    assert error["message"] == "refund_failed; tool_error:tool exploded"
+    assert error["message"] == "refund_failed"
     assert error["data"]["receipt"]["outcome"] == "failed_unrefunded"
+    assert "tool exploded" not in resp.text
     assert "SELECT" not in resp.text
+    assert "request_id" in error["data"]
 
 
 @pytest.mark.anyio
