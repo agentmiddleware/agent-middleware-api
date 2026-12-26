@@ -5,11 +5,11 @@
    file or compare.js missing. */
 
 .compare-page {
-  /* Follow the shell surface, not a fixed light color: high-contrast
-     mode remaps --home-bg to the dark ink while remapping text and
-     strokes to light colors, so a hardcoded light background here
-     would leave the retry figure unreadable. */
-  --compare-bg: var(--home-bg, #fcfcfa);
+  /* Soft panel token, not a fixed light fill. High-contrast mode remaps
+     --home-soft along with the text and stroke tokens this figure uses, so
+     the retry drawing stays readable. A bare #fcfcfa fill would sit under
+     light labels and collapse contrast to about 1 to 1. */
+  --compare-bg: var(--home-soft);
 }
 
 .compare-hero {
