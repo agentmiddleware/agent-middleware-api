@@ -378,6 +378,8 @@ def _assert_all_receipts_survive(directory: Path, markers: dict[str, str]) -> No
     paths = [row["path"] for row in receipt_rows]
     assert len(paths) == len(markers)
     assert len(set(paths)) == len(markers)
+    # Case-insensitive volumes treat names that differ only by case as one file.
+    assert len({path.casefold() for path in paths}) == len(markers)
     recovered = {json.loads(written[path])["marker"] for path in paths}
     assert recovered == set(markers.values())
     for relative in paths:
@@ -544,3 +546,88 @@ def test_redacted_receipt_filename_suffix_is_rechecked_until_unused(
     )
     integrity = verify_bundle_integrity(result.directory)
     assert integrity.ok, integrity.problems
+
+
+def test_case_aliased_receipt_ids_keep_distinct_paths(tmp_path: Path) -> None:
+    """Receipt ids that differ only by case must not share a filename.
+
+    A case-sensitive set treats ``Receipt-A.json`` and ``receipt-a.json`` as
+    distinct, so both writes succeed on ext4. On a case-insensitive volume
+    the later write overwrites the earlier file while integrity still
+    reports ok unless allocation and the checker compare casefolded names.
+    """
+    markers = {
+        "Redacted_Credential": "payload-literal-stem",
+        "amw_aaaaaaaaaaaa": "payload-redacted",
+        "Receipt-A": "payload-receipt-a-upper",
+        "receipt-a": "payload-receipt-a-lower",
+        "Alpha": "payload-alpha-title",
+        "alpha": "payload-alpha-lower",
+        "ALPHA": "payload-alpha-upper",
+    }
+    document = _result_document(
+        observation="case-aliased receipt filename probe",
+        event_detail="no credential in event",
+    )
+    result = build_evidence_bundle(
+        tmp_path / "bundle-casefold",
+        [document],
+        receipts={
+            receipt_id: {"receipt_id": receipt_id, "marker": marker}
+            for receipt_id, marker in markers.items()
+        },
+        secret_values=(),
+        include_environment_secrets=False,
+        overwrite=True,
+    )
+    _assert_all_receipts_survive(result.directory, markers)
+    written = _bundle_bytes(result.directory)
+    manifest = json.loads(written["manifest.json"])
+    paths = [row["path"] for row in manifest["receipts"]]
+    assert len({path.casefold() for path in paths}) == len(markers)
+    assert "amw_aaaaaaaaaaaa" not in json.dumps(manifest)
+    # Linux CI can keep case-different files even when the writer skipped
+    # the suffix, so assert the allocated names, not only payload survival.
+    assert paths == [
+        "receipts/Redacted_Credential.json",
+        "receipts/redacted_credential-2.json",
+        "receipts/Receipt-A.json",
+        "receipts/receipt-a-2.json",
+        "receipts/Alpha.json",
+        "receipts/alpha-2.json",
+        "receipts/ALPHA-3.json",
+    ]
+
+
+def test_integrity_check_rejects_casefold_duplicate_receipt_paths(
+    tmp_path: Path,
+) -> None:
+    """receipts[] paths that differ only by case are the same file on FAT/NTFS."""
+    markers = _colliding_receipt_markers(3)
+    document = _result_document(
+        observation="integrity casefold duplicate receipt path probe",
+        event_detail="no credential in event",
+    )
+    result = build_evidence_bundle(
+        tmp_path / "bundle-casefold-dup",
+        [document],
+        receipts={
+            receipt_id: {"receipt_id": receipt_id, "marker": marker}
+            for receipt_id, marker in markers.items()
+        },
+        secret_values=(),
+        include_environment_secrets=False,
+        overwrite=True,
+    )
+    manifest_path = result.directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert len(manifest["receipts"]) >= 2
+    original = manifest["receipts"][1]["path"]
+    swapped = original.swapcase()
+    assert swapped != original
+    assert swapped.casefold() == original.casefold()
+    manifest["receipts"][0]["path"] = swapped
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    integrity = verify_bundle_integrity(result.directory)
+    assert not integrity.ok
+    assert any("distinct paths" in problem for problem in integrity.problems)
