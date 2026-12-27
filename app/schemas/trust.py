@@ -352,6 +352,32 @@ class ReceiptResponse(ActionPermitFields):
     signature_key_id: str
 
 
+class KeyLifecycleReceiptResponse(BaseModel):
+    """A signed receipt for an API-key lifecycle action.
+
+    Distinct from ``ReceiptResponse``: a key create / rotate / revoke /
+    emergency-revoke has no permit, no tool invocation, and no credits, so
+    it is never dressed in invocation fields. ``kind`` is part of the
+    signed payload, not just this view. ``parameters`` snapshots the key's
+    issued (or pre-revocation) terms — name, prefix, expiry, use budget,
+    tool allowlist — and never contains the key value or its hash.
+    """
+
+    receipt_id: str
+    kind: Literal["key_lifecycle"] = "key_lifecycle"
+    # create | rotate | revoke | emergency_revoke
+    action: str
+    wallet_id: str
+    key_id: str | None = None
+    actor_key_id: str | None = None
+    actor_source: str | None = None
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    audit_event_id: str | None = None
+    created_at: datetime
+    signature: str
+    signature_key_id: str
+
+
 class ReceiptListResponse(BaseModel):
     receipts: list[ReceiptResponse]
     total: int
@@ -359,6 +385,11 @@ class ReceiptListResponse(BaseModel):
     offset: int
     has_more: bool
     next_offset: int | None = None
+
+
+class KeyLifecycleReceiptListResponse(BaseModel):
+    receipts: list[KeyLifecycleReceiptResponse]
+    total: int
 
 
 class RefundReconciliationItem(BaseModel):
@@ -395,7 +426,7 @@ class ReceiptVerifyRequest(BaseModel):
 class ReceiptVerifyResponse(BaseModel):
     valid: bool
     reason: str | None = None
-    receipt: ReceiptResponse | None = None
+    receipt: ReceiptResponse | KeyLifecycleReceiptResponse | None = None
 
 
 class AuditChainVerifyRequest(BaseModel):
