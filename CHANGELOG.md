@@ -7,6 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] — planned v1.3.0
 
+### Added — Langfuse tracing and receipt links (default off)
+
+- Governed invokes can emit a background, fail-open Langfuse trace when
+  `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_HOST` are all
+  set. Traces contain linkage and outcome metadata, including a hash of the
+  idempotency key, but not raw keys or request/response bodies (#874).
+- Migration `051_receipt_langfuse_trace_id` adds a nullable trace link to
+  receipts and `ReceiptResponse`. The link is outside the signed payload and
+  is not itself signed; existing signatures remain valid. Apply the migration
+  with the matching image even when tracing is off. See
+  [`docs/schema-051-rollout.md`](docs/schema-051-rollout.md) (#874).
+
+### Added — operator insights and demo-key reporting (default off)
+
+- Bounded, authenticated usage and failure reports provide JSON/CSV views
+  over operation evidence, with incomplete capture and uncertain outcomes
+  kept explicit. `OPERATION_INSIGHTS_REPORTING_ENABLED` and
+  `OPERATION_INSIGHTS_EVENTS_ENABLED` both default to false (#780).
+- Demo-key requests can record UTM and referrer attribution; bootstrap admins
+  can use `GET /v1/admin/demo-keys/funnel` to compare issued keys with keys
+  used at least once by source. Migrations 049 and 050 add the attribution
+  and first-use data (#831, #832).
+
+### Security and reliability — merged audit fixes
+
+- Wallet policies enforce their risk-tier ceiling and fail closed when a
+  daily spend limit applies but past spend is unknown. x402 payments enforce
+  the permit's recipient binding before reserving budget (#612, #615).
+- Permit revocation and budget release enforce caller identity in the service;
+  permit and receipt reads hide foreign IDs behind the same 404 as missing
+  IDs. Foreign-permit denials no longer attach receipts to another tenant's
+  permit, and access to older mismatched receipts is restricted (#638, #634,
+  #794).
+- The local unauthenticated admin fallback now requires explicit
+  `ALLOW_UNAUTHENTICATED_DEV_ADMIN=true` as well as its existing local/debug
+  conditions; production-like environments refuse the flag. Dev-key
+  self-provisioning also rejects DNS-rebinding origins (#620, #794).
+- Optional `API_KEY_PEPPER` protects newly stored API-key hashes with
+  HMAC-SHA256 while retaining legacy hash verification. Changing or removing
+  the pepper invalidates keys issued under the old value (#630).
+- Secret settings are masked, and SQL statement logging now requires
+  `SQL_ECHO=true` rather than `DEBUG` alone. Enterprise-login usage caps
+  use shared atomic counters when Redis is configured and fail closed on a
+  Redis outage; without Redis they remain process-local (#629, #637).
+- Evidence checks compare zero-charge receipts with their ledger amount.
+  Concurrent duplicate refunds return the winning refund, and corrupt
+  stored money metadata is rejected rather than silently used (#625, #774).
+- Billing charge and transfer idempotency records complete after the debit
+  commits, before the success audit write, so an audit failure does not strand
+  the key. A retryable ledger-contention refusal also releases the signed quote
+  when nothing was charged or dispatched (#795).
+- `REQUIRE_IDEMPOTENCY_KEY` can require keys on charge, transfer, and top-up;
+  it defaults to false for compatibility. Supplied keys are deduplicated and
+  top-up keys are forwarded to Stripe (#627).
+
+### Changed — SDKs, deployment, and public site
+
+- The Python SDK sends an idempotency key on `charge()` and reuses it for
+  that call's transport retries; callers should supply a stable key across
+  separate calls. Its top-up and legacy MCP helpers also send keys. The
+  governed framework helper derives a stable key from permit, tool, arguments
+  and optional action ID. LangChain and CrewAI wrapper packaging is prepared
+  for release; no publication is implied (#616, #768, #822).
+- Docker and CI install locked runtime dependencies; development tools are
+  separated from runtime requirements and the production image no longer
+  carries the compiler used to build dependencies (#806, #807, #810).
+- The public site adds a one-button test-key page, documentation guides and
+  reference pages, and a filterable comparison matrix. The test-key page can
+  optionally collect an email after issuance without sending the API key
+  (#844, #845, #847, #848, #875).
+
 ### Fixed — a well-formed MCP result is never `delivery_uncertain`
 
 - The MCP SDK's `ClientSession.call_tool` validates a result against the
