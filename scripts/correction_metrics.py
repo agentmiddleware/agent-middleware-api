@@ -17,10 +17,18 @@ docs/correction-to-check-rules.md:
   - Rule 1 bridge-file count on main at graduation: 45 findings, all
     covered by the per-file ignores in ruff.toml
   - Rule 2 at baseline: 0 findings; Rule 3 at baseline: 0 findings
+  - Rule 4 (graduated 2026-12-14): baseline 28 silent findings in the
+    2026-12-14 candidate census on main (98 in-scope noqa-BLE001 broad
+    handlers), measured with the unrefined checker; the graduated
+    checker (same-module log-helper calls, exception sinks, and
+    metrics counters count as observable; the [rule4-accepted] marker
+    honors downstream observability) is what the Rule 4 count below
+    uses.
 
 A measurement that cannot be taken (ruff missing or erroring, connector
-unreachable) is reported as "not measured" with the reason — never as a
-zero. A config Ruff cannot parse is an error, not a clean result.
+unreachable, a source file the Rule 4 checker cannot parse) is reported
+as "not measured" with the reason — never as a zero. A config Ruff
+cannot parse is an error, not a clean result.
 
 Usage:
   python scripts/correction_metrics.py [--github] [--output PATH]
@@ -60,6 +68,7 @@ BASELINE = {
     "rule1_bridge_on_main": 45,
     "rule2": 0,
     "rule3": 0,
+    "rule4": 28,
 }
 
 RULE1_CODES = ("BLE001", "S110", "S112")
@@ -129,6 +138,29 @@ def count_literal_tool_names() -> int:
     import check_literal_tool_names as literal_check
 
     return len(literal_check.find_violations(REPO_ROOT))
+
+
+def count_noqa_log_or_raise() -> tuple[int | None, str | None]:
+    """(Rule 4 count, scan-failure reason).
+
+    The count is None — reported as "not measured", never as zero —
+    when the checker could not scan every file under ``app/``: a
+    partial scan's zero would be a false measurement, because the
+    unparseable file's handlers were never examined (PR #886 review).
+    """
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import check_noqa_log_or_raise as noqa_check
+
+    findings, _bridge_findings, scan_errors = noqa_check.scan_violations(REPO_ROOT)
+    if scan_errors:
+        names = ", ".join(
+            sorted(path.relative_to(REPO_ROOT).as_posix() for path, _ in scan_errors)
+        )
+        return None, (
+            f"{len(scan_errors)} file(s) could not be scanned ({names}), "
+            "so the Rule 4 scan is incomplete"
+        )
+    return len(findings), None
 
 
 def _fetch_closed_pr_page(page: int) -> list[dict[str, object]] | str:
@@ -240,6 +272,13 @@ def build_report(*, with_github: bool) -> str:
     app_counts = run_ruff_counts(["app/"])
     bridge_counts = run_ruff_counts(list(BRIDGE_FILES))
     rule2_now = count_literal_tool_names()
+    rule4_now, rule4_scan_error = count_noqa_log_or_raise()
+    rule4_note: list[str] = []
+    if rule4_scan_error is not None:
+        rule4_note = [
+            f"Rule 4 count: not measured — {rule4_scan_error}.",
+            "",
+        ]
 
     rule1_now = None
     rule3_now = None
@@ -278,6 +317,20 @@ def build_report(*, with_github: bool) -> str:
         f"| Rule 2 — literal tool names | {BASELINE['rule2']} | {rule2_now} |",
         f"| Rule 3 — PGH003 (uncoded type: ignore) | {BASELINE['rule3']} | "
         f"{_count_cell(rule3_now)} |",
+        f"| Rule 4 — noqa'd broad catch must log or re-raise | "
+        f"{BASELINE['rule4']} | {_count_cell(rule4_now)} |",
+        "",
+        *rule4_note,
+        "Rule 4 graduated 2026-12-14 with Christopher's approval: CI runs",
+        "`scripts/check_noqa_log_or_raise.py --strict` beside the Rule 2",
+        "step, so a silent noqa'd catch blocks the merge. Its baseline is",
+        "the 2026-12-14 candidate census (28 silent of 98 in-scope",
+        "handlers, unrefined checker); the current count uses the",
+        "graduated checker, which also counts same-module logging",
+        "helpers, exception sinks, and metrics counters as observable,",
+        "and honors the [rule4-accepted] marker for the two sites whose",
+        "observability lives downstream (jev_guard's verdict, the",
+        "health payload).",
         "",
         "The blocking configs are the law: on a clean tree the graduated",
         "rules report zero *unexempted* findings (every remaining instance",

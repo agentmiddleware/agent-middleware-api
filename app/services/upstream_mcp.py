@@ -340,6 +340,95 @@ class UpstreamMcpConfiguration:
             status_timeout_seconds=status_timeout,
         )
 
+    @classmethod
+    def configurations_from_settings(
+        cls, settings: Settings
+    ) -> list[UpstreamMcpConfiguration]:
+        """One configuration per governed tool on the configured upstream.
+
+        The primary binding (MCP_UPSTREAM_TOOL_NAME /
+        MCP_UPSTREAM_PUBLIC_TOOL_ID) is always first and always required, so
+        with MCP_UPSTREAM_TOOLS unset the result is exactly the historical
+        single-element list. Each additional binding shares the upstream URL,
+        bearer token, timeouts, and per-call credits; only the upstream tool
+        name and its public tool id differ.
+        """
+        primary = cls.from_settings(settings)
+        bindings = _parse_additional_tool_bindings(settings, primary)
+        configurations = [primary]
+        for tool_name, public_tool_id in bindings:
+            configurations.append(
+                replace(primary, tool_name=tool_name, public_tool_id=public_tool_id)
+            )
+        return configurations
+
+
+def _parse_additional_tool_bindings(
+    settings: Settings,
+    primary: UpstreamMcpConfiguration,
+) -> list[tuple[str, str]]:
+    """Validate MCP_UPSTREAM_TOOLS into (tool_name, public_tool_id) pairs."""
+    raw = settings.MCP_UPSTREAM_TOOLS
+    if not raw or not raw.strip():
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        raise UpstreamMcpConfigurationError(
+            "MCP_UPSTREAM_TOOLS must be a JSON array of "
+            '{"tool_name": ..., "public_tool_id": ...} objects'
+        ) from None
+    if not isinstance(parsed, list):
+        raise UpstreamMcpConfigurationError(
+            "MCP_UPSTREAM_TOOLS must be a JSON array of "
+            '{"tool_name": ..., "public_tool_id": ...} objects'
+        )
+
+    token = settings.MCP_UPSTREAM_BEARER_TOKEN.get_secret_value()
+    seen_tool_names = {primary.tool_name}
+    seen_public_ids = {primary.public_tool_id}
+    bindings: list[tuple[str, str]] = []
+    for entry in parsed:
+        if not isinstance(entry, dict) or set(entry) != {
+            "tool_name",
+            "public_tool_id",
+        }:
+            raise UpstreamMcpConfigurationError(
+                "MCP_UPSTREAM_TOOLS entries must be objects with exactly "
+                "tool_name and public_tool_id"
+            )
+        tool_name = entry["tool_name"]
+        public_tool_id = entry["public_tool_id"]
+        if not isinstance(tool_name, str) or not isinstance(public_tool_id, str):
+            raise UpstreamMcpConfigurationError(
+                "MCP_UPSTREAM_TOOLS tool_name and public_tool_id must be strings"
+            )
+        for setting_name, tool_id in (
+            ("MCP_UPSTREAM_TOOLS tool_name", tool_name),
+            ("MCP_UPSTREAM_TOOLS public_tool_id", public_tool_id),
+        ):
+            if not _SAFE_TOOL_ID.fullmatch(tool_id):
+                raise UpstreamMcpConfigurationError(
+                    f"{setting_name} must use only the MCP tool-name characters "
+                    "A-Z, a-z, 0-9, _, -, and ."
+                )
+            if token and token in tool_id:
+                raise UpstreamMcpConfigurationError(
+                    "MCP_UPSTREAM_BEARER_TOKEN must differ from public upstream configuration"
+                )
+        if tool_name in seen_tool_names:
+            raise UpstreamMcpConfigurationError(
+                f"MCP_UPSTREAM_TOOLS duplicates upstream tool name: {tool_name}"
+            )
+        if public_tool_id in seen_public_ids:
+            raise UpstreamMcpConfigurationError(
+                f"MCP_UPSTREAM_TOOLS duplicates public tool id: {public_tool_id}"
+            )
+        seen_tool_names.add(tool_name)
+        seen_public_ids.add(public_tool_id)
+        bindings.append((tool_name, public_tool_id))
+    return bindings
+
 
 def _parse_url_shape(
     url: str, *, setting_name: str = "MCP_UPSTREAM_URL"
@@ -1449,30 +1538,49 @@ async def register_configured_upstream_mcp(
     http_client: httpx.AsyncClient | None = None,
     resolver: Resolver | None = None,
 ) -> dict[str, Any] | None:
-    """Discover and register the single configured executable upstream tool."""
+    """Discover and register every configured executable upstream tool.
+
+    One adapter is created per configured tool binding, all pointing at the
+    same upstream server. Registration is all-or-nothing: if any configured
+    tool fails discovery, every upstream registration from this call is
+    removed again so the gateway never advertises a partial tool set.
+    Returns the primary tool's registration record (the only record when
+    MCP_UPSTREAM_TOOLS is unset, preserving the historical contract).
+    """
     active_settings = settings or get_settings()
     active_registry = registry or get_service_registry()
     active_registry.unregister_execution_backend("upstream_mcp")
     if not active_settings.MCP_UPSTREAM_ENABLED:
         return None
 
-    configuration = UpstreamMcpConfiguration.from_settings(active_settings)
-    adapter = UpstreamMcpAdapter(
-        configuration,
-        http_client=http_client,
-        resolver=resolver,
+    configurations = UpstreamMcpConfiguration.configurations_from_settings(
+        active_settings
     )
-    discovered = await adapter.discover_tool()
-    return active_registry.register_upstream(
-        service_id=configuration.public_tool_id,
-        name=discovered.name,
-        description=discovered.description,
-        category=ServiceCategory.PLATFORM_FEE,
-        executor=adapter,
-        input_schema=discovered.input_schema,
-        output_schema=discovered.output_schema,
-        credits_per_unit=float(configuration.credits_per_call),
-        upstream_tool_name=configuration.tool_name,
-        upstream_origin=configuration.origin,
-        credits_per_unit_exact=format(configuration.credits_per_call, "f"),
-    )
+    primary_record: dict[str, Any] | None = None
+    try:
+        for configuration in configurations:
+            adapter = UpstreamMcpAdapter(
+                configuration,
+                http_client=http_client,
+                resolver=resolver,
+            )
+            discovered = await adapter.discover_tool()
+            record = active_registry.register_upstream(
+                service_id=configuration.public_tool_id,
+                name=discovered.name,
+                description=discovered.description,
+                category=ServiceCategory.PLATFORM_FEE,
+                executor=adapter,
+                input_schema=discovered.input_schema,
+                output_schema=discovered.output_schema,
+                credits_per_unit=float(configuration.credits_per_call),
+                upstream_tool_name=configuration.tool_name,
+                upstream_origin=configuration.origin,
+                credits_per_unit_exact=format(configuration.credits_per_call, "f"),
+            )
+            if primary_record is None:
+                primary_record = record
+    except Exception:
+        active_registry.unregister_execution_backend("upstream_mcp")
+        raise
+    return primary_record
