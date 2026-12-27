@@ -854,9 +854,14 @@ PROOF_SURFACE_ROUTERS = (
     awi_enhanced,
 )
 
-# Action issuance stays frozen: the configured upstream has no qualified
-# ActionToolBinding. Only explicit test fixtures mount permits.action_router;
-# production and proof-enabled apps retain recovery without advertising issuance.
+# Action issuance stays frozen unless the operator has qualified an
+# ActionToolBinding for the configured upstream (the MCP_UPSTREAM_ACTION_*
+# settings; see Settings.upstream_action_qualifiers and
+# docs/schema-042-rollout.md). With qualifiers configured, startup
+# registration derives the binding from the discovered tool and the
+# issuance router mounts here; without them, only explicit test fixtures
+# mount permits.action_router and production and proof-enabled apps retain
+# recovery without advertising issuance.
 for router_module in CORE_TRUST_ROUTERS:
     app.include_router(
         router_module.router,
@@ -866,6 +871,9 @@ for router_module in CORE_TRUST_ROUTERS:
             else True
         ),
     )
+
+if settings.upstream_action_qualifiers is not None:
+    app.include_router(permits.action_router)
 
 if settings.OPERATION_INSIGHTS_REPORTING_ENABLED:
     app.include_router(operation_insights.router)

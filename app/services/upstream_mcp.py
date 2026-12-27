@@ -37,6 +37,7 @@ from ..core.config import Settings, get_settings
 from ..core.tracing import inject_w3c_traceparent, start_span
 from ..core.trust_mode import is_production_like_environment
 from ..schemas.billing import ServiceCategory
+from .action_permits import ActionToolBinding, upstream_action_binding_hash
 from .mcp_dispatch_attempts import (
     MAX_UPSTREAM_CALL_TIMEOUT_SECONDS,
     MAX_UPSTREAM_CONNECT_TIMEOUT_SECONDS,
@@ -1531,6 +1532,43 @@ class UpstreamMcpStatusProbe:
         )
 
 
+def _derive_action_binding(
+    *,
+    settings: Settings,
+    configuration: UpstreamMcpConfiguration,
+    discovered: DiscoveredUpstreamTool,
+) -> ActionToolBinding | None:
+    """Derive the qualified action binding for one configured tool, if any.
+
+    Returns None unless the operator qualified a binding in settings
+    (``upstream_action_qualifiers``). The binding hash is computed here, from
+    the discovered tool's actual origin, upstream name, and input schema —
+    never accepted from a caller — so an action permit's signed payload
+    digest can only ever name the payload a trusted issuer selected for
+    exactly this destination and schema.
+    """
+    qualifiers = settings.upstream_action_qualifiers
+    if qualifiers is None:
+        return None
+    deployment_authority, schema_id, schema_version = qualifiers
+    return ActionToolBinding(
+        deployment_authority=deployment_authority,
+        public_tool_id=configuration.public_tool_id,
+        upstream_binding_hash=upstream_action_binding_hash(
+            deployment_authority=deployment_authority,
+            public_tool_id=configuration.public_tool_id,
+            upstream_origin=configuration.origin,
+            upstream_tool_name=configuration.tool_name,
+            schema_id=schema_id,
+            schema_version=schema_version,
+            input_schema=discovered.input_schema,
+        ),
+        schema_id=schema_id,
+        schema_version=schema_version,
+        input_schema=discovered.input_schema,
+    )
+
+
 async def register_configured_upstream_mcp(
     *,
     settings: Settings | None = None,
@@ -1577,6 +1615,11 @@ async def register_configured_upstream_mcp(
                 upstream_tool_name=configuration.tool_name,
                 upstream_origin=configuration.origin,
                 credits_per_unit_exact=format(configuration.credits_per_call, "f"),
+                action_binding=_derive_action_binding(
+                    settings=active_settings,
+                    configuration=configuration,
+                    discovered=discovered,
+                ),
             )
             if primary_record is None:
                 primary_record = record

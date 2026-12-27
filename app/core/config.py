@@ -340,6 +340,40 @@ class Settings(BaseSettings):
     # entries) against it.
     MCP_UPSTREAM_STATUS_URL: str = ""
     MCP_UPSTREAM_STATUS_TIMEOUT_SECONDS: float = 10.0
+    # --- Qualified action binding for the configured upstream ---
+    # Operator-supplied qualifiers for payload-bound (action) permits on the
+    # configured upstream tools: the separately reviewed binding that
+    # docs/schema-042-rollout.md requires before action issuance unfreezes.
+    # All three must be set to qualify a binding. Registration then derives
+    # an ``ActionToolBinding`` per configured tool from the discovered tool
+    # (origin, upstream name, input schema) plus these qualifiers, computing
+    # the binding hash server-side, and the action-permits issuance router
+    # is mounted. Any of them empty (the default) leaves action issuance
+    # frozen exactly as before: no binding is registered, the route is not
+    # mounted, and plain permits behave byte-for-byte as they do today.
+    MCP_UPSTREAM_ACTION_DEPLOYMENT_AUTHORITY: str = ""
+    MCP_UPSTREAM_ACTION_SCHEMA_ID: str = ""
+    MCP_UPSTREAM_ACTION_SCHEMA_VERSION: str = ""
+
+    @property
+    def upstream_action_qualifiers(self) -> tuple[str, str, str] | None:
+        """The qualified action binding's operator-supplied identity, or None.
+
+        Returns (deployment_authority, schema_id, schema_version) only when
+        ``MCP_UPSTREAM_ACTION_DEPLOYMENT_AUTHORITY``,
+        ``MCP_UPSTREAM_ACTION_SCHEMA_ID``, and
+        ``MCP_UPSTREAM_ACTION_SCHEMA_VERSION`` are all non-empty; a partially
+        configured binding is no binding (fail closed, issuance stays frozen).
+        """
+        qualifiers = (
+            self.MCP_UPSTREAM_ACTION_DEPLOYMENT_AUTHORITY,
+            self.MCP_UPSTREAM_ACTION_SCHEMA_ID,
+            self.MCP_UPSTREAM_ACTION_SCHEMA_VERSION,
+        )
+        if any(not value for value in qualifiers):
+            return None
+        return qualifiers
+
     # Optional delivery_uncertain reconcile worker (off by default). It leases
     # parked calls, probes the upstream status endpoint outside any database
     # transaction, and records a resolution. It never redispatches. Ageing
