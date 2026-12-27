@@ -98,6 +98,7 @@ from ..services.upstream_admission import (
     upstream_admission_key,
     upstream_limits_enabled,
 )
+from ..services.tier2_cosigned import record_tier2_cosigned_receipt
 from ..services.upstream_mcp import (
     UpstreamMcpDeliveryUncertainError,
     UpstreamMcpDispatchClaimUnavailableError,
@@ -3961,6 +3962,21 @@ async def _execute_upstream_after_charge(
         response_json=response_payload,
         status_code=200,
     )
+    if settings.TIER2_COSIGNED_RECEIPTS_ENABLED:
+        # Evidence attachment only: the invoke has completed and its
+        # Tier-0 receipt is the system of record, so a Tier-2 failure
+        # is logged and swallowed rather than failing a call the caller
+        # has already paid for.
+        try:
+            await record_tier2_cosigned_receipt(
+                receipt=receipt,
+                dispatch_attempt=terminal,
+                upstream_result=upstream_result,
+                arguments=arguments,
+                forwarded_idempotency_key=forwarded_idempotency_key,
+            )
+        except Exception:  # noqa: BLE001 -- evidence attachment, never the invoke
+            logger.exception("tier2_cosigned_receipt_failed")
     return response_payload
 
 

@@ -330,6 +330,32 @@ class Settings(BaseSettings):
     MCP_UPSTREAM_PROVIDER_REQUEST_ID_META_KEY: str = (
         "io.agentmiddleware/provider_request_id"
     )
+    # CallToolResult `_meta` key a Tier-2 receiver uses to return its signed
+    # outcome attestation (statement + signature + key id). Extraction in the
+    # upstream adapter is inert data-carrying, like the provider request id;
+    # acting on it is gated by TIER2_COSIGNED_RECEIPTS_ENABLED below.
+    MCP_UPSTREAM_RECEIVER_ATTESTATION_META_KEY: str = (
+        "io.agentmiddleware/receiver_attestation"
+    )
+    # --- Tier-2 receiver co-signed receipts (evidence roadmap Phase 2) ---
+    # Off by default: no production behavior changes unless an operator
+    # explicitly enables it for a receiver that signs its own outcomes.
+    # When on, a successful upstream dispatch additionally persists a Tier-2
+    # co-signed receipt (gateway decision statement + receiver outcome
+    # statement, gateway counter-signature) as a chained audit event.
+    TIER2_COSIGNED_RECEIPTS_ENABLED: bool = False
+    # The provider label the gateway states in its decision statement. It
+    # must match the label the receiver states in its outcome statement;
+    # the pilot receiver (the refund-partner fixture) states
+    # "refund-partner".
+    TIER2_RECEIVER_PROVIDER_LABEL: str = "refund-partner"
+    # Optional pinned receiver public key (base64, raw Ed25519). When set,
+    # the wiring verifies the receiver's attestation signature against it
+    # before counter-signing and refuses outright if it equals the
+    # gateway's own active public key (same-key custody is not Tier 2).
+    # Empty means the gateway counter-signs unattested-key statements and
+    # leaves receiver-signature verification to the offline verifier.
+    TIER2_RECEIVER_PUBLIC_KEY_B64: str = ""
     # Optional upstream status endpoint for delivery_uncertain reconciliation.
     # Empty (the default) means the tool has no status endpoint, so its
     # parked calls stay in manual review. Must share MCP_UPSTREAM_URL's

@@ -1,9 +1,10 @@
 """Evidence-roadmap package: measurement and receipt-attestation prototypes.
 
-Additive only. Nothing in this package is wired into the gateway invoke hot
-path; it exists so the Phase 1 permits study (decision log) and the Tier-2
-receiver co-signed receipt prototype can be built and tested in isolation.
-See ``docs/research/evidence-roadmap-2026-12-14.md``.
+This package holds modules only. The Tier-2 prototype is wired into the
+governed upstream dispatch path by the service layer
+(``app/services/tier2_cosigned.py``), behind a default-off flag; the
+decision log remains unwired instrumentation for the Phase 1 permits
+study. See ``docs/research/evidence-roadmap-2026-12-14.md``.
 """
 
 from app.evidence.cosigned_receipts import (
