@@ -57,6 +57,7 @@ from .audit_chain import (
     verify_audit_chain,
 )
 from .evidence import (
+    authorize_lifecycle_receipt_access,
     authorize_receipt_access,
     build_evidence_bundle,
     build_receipt_evidence,
@@ -299,6 +300,7 @@ __all__ = [
     "KYCVerificationRequiredError",
     "WalletNotFoundError",
     # evidence
+    "authorize_lifecycle_receipt_access",
     "authorize_receipt_access",
     "build_receipt_evidence",
     "build_evidence_bundle",

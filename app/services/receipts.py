@@ -736,7 +736,15 @@ class ReceiptService:
         async with factory() as session:
             model = await session.get(ReceiptModel, receipt_id)
             if model is None:
-                return None
+                # Key-lifecycle receipts live in their own store; that
+                # service builds (and only releases) its own signing input.
+                from app.services.key_lifecycle_receipts import (
+                    get_key_lifecycle_receipt_service,
+                )
+
+                return await get_key_lifecycle_receipt_service().signing_input(
+                    receipt_id
+                )
             return await self.signing_input_for_model(model, session=session)
 
     async def verify_model(

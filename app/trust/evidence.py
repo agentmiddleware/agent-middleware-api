@@ -39,6 +39,7 @@ from app.schemas.trust import (
     AuditChainVerifyResponse,
     DispatchEvidenceResponse,
     EvidenceBundleResponse,
+    KeyLifecycleReceiptResponse,
     PermitResponse,
     ReceiptEvidenceCheck,
     ReceiptEvidenceResponse,
@@ -390,6 +391,25 @@ async def authorize_receipt_access(
         and permit.subject_wallet_id == receipt.wallet_id
         and auth.wallet_id in {permit.issuer_wallet_id, permit.subject_wallet_id}
     ):
+        return
+    auth.require_wallet_access(receipt.wallet_id)
+
+
+async def authorize_lifecycle_receipt_access(
+    *,
+    auth: AuthContext,
+    receipt: KeyLifecycleReceiptResponse,
+) -> None:
+    """Authorize read access to a key-lifecycle receipt.
+
+    A lifecycle receipt names no permit, so the permit-issuer path in
+    ``authorize_receipt_access`` cannot apply: bootstrap admins and the
+    wallet the key belongs to pass, and everyone else is refused (the
+    read routes hide the refusal as a 404, as for invocation receipts).
+    """
+    if auth.is_bootstrap_admin:
+        return
+    if auth.wallet_id == receipt.wallet_id:
         return
     auth.require_wallet_access(receipt.wallet_id)
 

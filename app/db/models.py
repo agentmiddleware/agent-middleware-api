@@ -1021,6 +1021,55 @@ class ReceiptModel(SQLModel, table=True):
     model_config = {"arbitrary_types_allowed": True}
 
 
+class KeyLifecycleReceiptModel(SQLModel, table=True):
+    """Signed receipt for an API-key lifecycle action.
+
+    Key create / rotate / revoke / emergency-revoke actions have no permit,
+    no tool invocation, and no ledger movement, so they cannot be rows in
+    ``receipts`` (whose ``permit_id`` is a required foreign key). They get
+    their own table, signed through the same ``SigningKeyService`` path as
+    invocation receipts, with the signed payload carrying
+    ``kind: key_lifecycle`` so the two kinds can never be confused.
+
+    ``parameters_json`` snapshots the key's issued (or pre-revocation)
+    parameters — name, prefix, expiry, use budget, tool allowlist. It never
+    carries the key value or its hash: the prefix is the only key-derived
+    string stored, and it is already what the key list endpoint shows.
+    """
+
+    __tablename__ = "key_lifecycle_receipts"
+
+    receipt_id: str = Field(primary_key=True, max_length=64)
+    # create | rotate | revoke | emergency_revoke
+    action: str = Field(max_length=32, index=True)
+    wallet_id: str = Field(max_length=50, foreign_key="wallets.wallet_id", index=True)
+    # Subject key of the action. Nullable: an emergency revocation that
+    # revoked nothing and created no replacement has no subject key.
+    key_id: Optional[str] = Field(default=None, max_length=50, index=True)
+    # The credential that authorized the action, when it was a wallet key.
+    # Bootstrap admins act without a wallet key and leave this null.
+    actor_key_id: Optional[str] = Field(default=None, max_length=50)
+    actor_source: Optional[str] = Field(default=None, max_length=32)
+    parameters_json: Optional[str] = Field(default=None)
+    # Chained audit event anchoring this receipt in the wallet's audit
+    # chain (written before signing, so the signed payload names it).
+    audit_event_id: Optional[str] = Field(
+        default=None,
+        max_length=50,
+        foreign_key="control_plane_audit_events.event_id",
+        index=True,
+    )
+    created_at: datetime = Field(
+        sa_type=NaiveUTCDateTime, default_factory=utc_now, index=True
+    )
+    signature: str
+    signature_key_id: str = Field(
+        max_length=64,
+        foreign_key="signing_keys.key_id",
+        index=True,
+    )
+
+
 class HumanApprovalModel(SQLModel, table=True):
     """Human decision gating one governed invoke (Sentinel-backed).
 
