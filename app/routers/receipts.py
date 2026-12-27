@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.core.auth import AuthContext, get_auth_context
 from app.core.config import public_api_origin
 from app.schemas.trust import (
+    KeyLifecycleReceiptListResponse,
+    KeyLifecycleReceiptResponse,
     PortableReceiptResponse,
     ReceiptEvidenceResponse,
     ReceiptListResponse,
@@ -17,9 +19,13 @@ from app.schemas.trust import (
     ReceiptVerifyRequest,
     ReceiptVerifyResponse,
 )
+from app.services.key_lifecycle_receipts import (
+    get_key_lifecycle_receipt_service,
+)
 from app.trust import (
     RECEIPT_CANONICALIZATION,
     RefundReconciliationError,
+    authorize_lifecycle_receipt_access,
     get_permit_service,
     get_receipt_service,
     get_refund_reconciliation_service,
@@ -261,19 +267,52 @@ async def retry_refund_reconciliation(
     return RefundReconciliationRetryResponse(item=resolved, replayed=replayed)
 
 
-@router.get("/{receipt_id}", response_model=ReceiptResponse)
+@router.get("/key/{key_id}", response_model=KeyLifecycleReceiptListResponse)
+async def list_lifecycle_receipts_for_key(
+    key_id: str,
+    auth: AuthContext = Depends(get_auth_context),
+) -> KeyLifecycleReceiptListResponse:
+    """List the key-lifecycle receipts recorded for one API key.
+
+    Key administration has no permit, so the permit/wallet list surfaces
+    cannot answer "what receipts exist for this key" — this is the one
+    lookup the lifecycle store adds. A key with no lifecycle receipts,
+    and another wallet's key, both answer the same 404.
+    """
+    receipts = await get_key_lifecycle_receipt_service().list_for_key(key_id)
+    if not receipts:
+        raise HTTPException(status_code=404, detail="receipt_not_found")
+    try:
+        # Every receipt for one key names the same wallet.
+        await authorize_lifecycle_receipt_access(auth=auth, receipt=receipts[0])
+    except HTTPException as exc:
+        raise _hide_receipt_existence(exc) from None
+    return KeyLifecycleReceiptListResponse(receipts=receipts, total=len(receipts))
+
+
+@router.get(
+    "/{receipt_id}",
+    response_model=ReceiptResponse | KeyLifecycleReceiptResponse,
+)
 async def get_receipt(
     receipt_id: str,
     auth: AuthContext = Depends(get_auth_context),
-) -> ReceiptResponse:
+) -> ReceiptResponse | KeyLifecycleReceiptResponse:
     receipt = await get_receipt_service().get_receipt(receipt_id)
-    if not receipt:
+    if receipt:
+        try:
+            await authorize_receipt_access(auth=auth, receipt=receipt)
+        except HTTPException as exc:
+            raise _hide_receipt_existence(exc) from None
+        return receipt
+    lifecycle = await get_key_lifecycle_receipt_service().get_receipt(receipt_id)
+    if not lifecycle:
         raise HTTPException(status_code=404, detail="receipt_not_found")
     try:
-        await authorize_receipt_access(auth=auth, receipt=receipt)
+        await authorize_lifecycle_receipt_access(auth=auth, receipt=lifecycle)
     except HTTPException as exc:
         raise _hide_receipt_existence(exc) from None
-    return receipt
+    return lifecycle
 
 
 @router.get("/{receipt_id}/evidence", response_model=ReceiptEvidenceResponse)
@@ -304,12 +343,23 @@ async def get_portable_receipt(
     still check the signature against the published keys.
     """
     receipt = await get_receipt_service().get_receipt(receipt_id)
-    if not receipt:
-        raise HTTPException(status_code=404, detail="receipt_not_found")
-    try:
-        await authorize_receipt_access(auth=auth, receipt=receipt)
-    except HTTPException as exc:
-        raise _hide_receipt_existence(exc) from None
+    if receipt:
+        try:
+            await authorize_receipt_access(auth=auth, receipt=receipt)
+        except HTTPException as exc:
+            raise _hide_receipt_existence(exc) from None
+        signature = receipt.signature
+        signature_key_id = receipt.signature_key_id
+    else:
+        lifecycle = await get_key_lifecycle_receipt_service().get_receipt(receipt_id)
+        if not lifecycle:
+            raise HTTPException(status_code=404, detail="receipt_not_found")
+        try:
+            await authorize_lifecycle_receipt_access(auth=auth, receipt=lifecycle)
+        except HTTPException as exc:
+            raise _hide_receipt_existence(exc) from None
+        signature = lifecycle.signature
+        signature_key_id = lifecycle.signature_key_id
 
     signing_input = await get_receipt_service().signing_input(receipt_id)
     if signing_input is None:
@@ -319,12 +369,12 @@ async def get_portable_receipt(
         raise HTTPException(status_code=409, detail="receipt_signature_invalid")
 
     return PortableReceiptResponse(
-        receipt_id=receipt.receipt_id,
+        receipt_id=receipt_id,
         issuer=public_api_origin(),
-        kid=receipt.signature_key_id,
+        kid=signature_key_id,
         canonicalization=RECEIPT_CANONICALIZATION,
         signing_input=signing_input,
-        signature=receipt.signature,
+        signature=signature,
         keys_url="/.well-known/trust-keys.json",
     )
 
@@ -337,6 +387,19 @@ async def verify_receipt(
     valid, reason, receipt = await get_receipt_service().verify_receipt(
         request.receipt_id
     )
+    if receipt is None:
+        # Not an invocation receipt: try the key-lifecycle store before
+        # answering not-found.
+        (
+            l_valid,
+            l_reason,
+            l_receipt,
+        ) = await get_key_lifecycle_receipt_service().verify_receipt(request.receipt_id)
+        if l_receipt is not None:
+            await authorize_lifecycle_receipt_access(auth=auth, receipt=l_receipt)
+            return ReceiptVerifyResponse(
+                valid=l_valid, reason=l_reason, receipt=l_receipt
+            )
     if receipt:
         await authorize_receipt_access(auth=auth, receipt=receipt)
     else:

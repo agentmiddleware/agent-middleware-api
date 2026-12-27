@@ -4,6 +4,10 @@ API Key Management Router
 Handles API key creation, rotation, and revocation for wallet security.
 """
 
+import json
+import logging
+from typing import Any
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 
 from ..core.dependencies import get_agent_money
@@ -14,6 +18,9 @@ from ..services.api_key_service import (
     InvalidRotationRequestError,
     KeyNotFoundError,
     WalletNotFoundError,
+)
+from ..services.key_lifecycle_receipts import (
+    get_key_lifecycle_receipt_service,
 )
 from .http_idempotency import begin_http_idempotency
 from ..schemas.billing import (
@@ -36,6 +43,45 @@ router = APIRouter(
         403: {"description": "Insufficient permissions"},
     },
 )
+
+logger = logging.getLogger(__name__)
+
+
+async def _emit_lifecycle_receipt(
+    *,
+    action: str,
+    wallet_id: str,
+    key_id: str | None,
+    auth: AuthContext,
+    parameters: dict[str, Any],
+    endpoint: str,
+) -> None:
+    """Best-effort signed receipt for a completed key action.
+
+    The lifecycle service returns without writing while its feature flag
+    is off, so this is a no-op by default. A failure to write the receipt
+    is logged and swallowed: the key action already succeeded and must
+    not fail over its evidence. ``parameters`` must carry JSON-native
+    values only (datetimes as ISO strings) — the signed payload is
+    rebuilt from the stored JSON at verification time, so anything the
+    JSON round-trip would change would break the signature.
+    """
+    try:
+        await get_key_lifecycle_receipt_service().emit_receipt(
+            action=action,
+            wallet_id=wallet_id,
+            key_id=key_id,
+            actor_key_id=auth.key_id,
+            actor_source=auth.source,
+            parameters=parameters,
+            endpoint=endpoint,
+        )
+    except Exception:
+        logger.exception(
+            "key lifecycle receipt emission failed for %s on wallet %s",
+            action,
+            wallet_id,
+        )
 
 
 def _not_found(error: str, message: str) -> dict:
@@ -187,6 +233,23 @@ async def create_api_key(
         201,
         response_reference=response.key_id,
     )
+    await _emit_lifecycle_receipt(
+        action="create",
+        wallet_id=result["wallet_id"],
+        key_id=result["key_id"],
+        auth=auth,
+        parameters={
+            "key_name": result["key_name"],
+            "key_prefix": result["key_prefix"],
+            "status": result["status"],
+            "expires_at": (
+                result["expires_at"].isoformat() if result["expires_at"] else None
+            ),
+            "max_uses": result["max_uses"],
+            "allowed_tools": result["allowed_tools"],
+        },
+        endpoint="/v1/api-keys",
+    )
     return response
 
 
@@ -314,6 +377,26 @@ async def rotate_api_key(
         200,
         response_reference=response.rotation_id,
     )
+    await _emit_lifecycle_receipt(
+        action="rotate",
+        wallet_id=result["wallet_id"],
+        key_id=(
+            result["new_key"]["key_id"] if result["new_key"] else result["old_key_id"]
+        ),
+        auth=auth,
+        parameters={
+            "rotation_id": result["rotation_id"],
+            "old_key_id": result["old_key_id"],
+            "new_key_id": (result["new_key"]["key_id"] if result["new_key"] else None),
+            "new_key_prefix": (
+                result["new_key"]["key_prefix"] if result["new_key"] else None
+            ),
+            "revoked_keys": result["revoked_keys"],
+            "rotation_type": result["rotation_type"],
+            "reason": request.reason,
+        },
+        endpoint="/v1/api-keys/rotate",
+    )
     return response
 
 
@@ -333,6 +416,10 @@ async def revoke_api_key(
     auth.require_wallet_access(wallet_id)
     service = get_api_key_service()
 
+    # Snapshot the key's terms before revocation: the lifecycle receipt
+    # records what was revoked, and after the write the row only shows
+    # its revoked state.
+    record = await service.get_key_record(key_id)
     try:
         await service.revoke_key(wallet_id, key_id, reason)
     except WalletNotFoundError as e:
@@ -345,6 +432,28 @@ async def revoke_api_key(
             status_code=404,
             detail=_not_found("key_not_found", str(e)),
         )
+    await _emit_lifecycle_receipt(
+        action="revoke",
+        wallet_id=wallet_id,
+        key_id=key_id,
+        auth=auth,
+        parameters={
+            "key_prefix": record.key_prefix if record else None,
+            "status_before": record.status if record else None,
+            "expires_at": (
+                record.expires_at.isoformat() if record and record.expires_at else None
+            ),
+            "max_uses": record.max_uses if record else None,
+            "use_count": record.use_count if record else None,
+            "allowed_tools": (
+                json.loads(record.allowed_tools_json)
+                if record and record.allowed_tools_json
+                else None
+            ),
+            "reason": reason,
+        },
+        endpoint=f"/v1/api-keys/{wallet_id}/{key_id}",
+    )
 
 
 @router.post(
@@ -394,7 +503,7 @@ async def emergency_revoke(
                 max_uses=result["new_key"]["max_uses"],
             )
 
-        return {
+        response_body = {
             "wallet_id": result["wallet_id"],
             "revoked_keys": result["revoked_keys"],
             "new_key": new_key,
@@ -405,6 +514,27 @@ async def emergency_revoke(
             status_code=404,
             detail=_not_found("wallet_not_found", str(e)),
         )
+    await _emit_lifecycle_receipt(
+        action="emergency_revoke",
+        wallet_id=result["wallet_id"],
+        key_id=(
+            result["new_key"]["key_id"]
+            if result["new_key"]
+            else (result["revoked_keys"][0] if result["revoked_keys"] else None)
+        ),
+        auth=auth,
+        parameters={
+            "revoked_key_ids": result["revoked_keys"],
+            "new_key_id": (result["new_key"]["key_id"] if result["new_key"] else None),
+            "new_key_prefix": (
+                result["new_key"]["key_prefix"] if result["new_key"] else None
+            ),
+            "reason": request.reason,
+            "create_new_key": request.create_new_key,
+        },
+        endpoint="/v1/api-keys/emergency-revoke",
+    )
+    return response_body
 
 
 @router.get(
