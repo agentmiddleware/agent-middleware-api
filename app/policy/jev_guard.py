@@ -357,7 +357,7 @@ async def evaluate_jev_guard(
         reason = "timeout"
     except asyncio.CancelledError:
         reason = "cancelled"
-    except Exception:  # noqa: BLE001, S110 -- guard failure is surfaced as an unavailable verdict and the status is warning-logged; exception text is deliberately never logged because it may contain a key, URL or state
+    except Exception:  # noqa: BLE001, S110 -- guard failure is surfaced as an unavailable verdict and the status is warning-logged; exception text is deliberately never logged because it may contain a key, URL or state [rule4-accepted]
         pass  # Never log exception text: it may contain a key, URL or state.
     status = f"unavailable:{reason}"
     logger.warning("%s", status)
