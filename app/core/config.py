@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     OPERATION_INSIGHTS_EVENTS_ENABLED: bool = False
     OPERATION_INSIGHTS_REPORTING_ENABLED: bool = False
+    # --- Key lifecycle receipts ---
+    # When true, successful API-key create / rotate / revoke /
+    # emergency-revoke actions emit a signed lifecycle receipt (see
+    # ``KeyLifecycleReceiptService``). Off by default: key administration
+    # behaves exactly as before, with no receipt rows written.
+    KEY_LIFECYCLE_RECEIPTS_ENABLED: bool = False
     OPERATION_INSIGHTS_ALLOWED_CLIENT_VERSIONS: str = ""
 
     # --- Server ---
