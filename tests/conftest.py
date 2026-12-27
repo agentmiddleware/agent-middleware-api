@@ -391,6 +391,7 @@ CLEAN_DATABASE_TABLES = (
     "insight_reporting_wallet_grants",
     "insight_wallet_ownership_epochs",
     "insight_reporting_principals",
+    "key_lifecycle_receipts",
     "receipts",
     "mcp_dispatch_attempts",
     "human_approvals",
