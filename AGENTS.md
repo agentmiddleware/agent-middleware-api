@@ -198,6 +198,14 @@ do not ask for production secrets and never hardcode keys:
 Both surfaces are refused by production-like deployments at boot. Details:
 `docs/static-dev-api-keys.md`.
 
+## Verify before claiming done
+
+Before claiming a change is done, follow
+[`.claude/skills/verify/SKILL.md`](.claude/skills/verify/SKILL.md). Drive the
+matching runnable surface and capture what it returns; do not treat the test
+suite alone as evidence. Docs-only and check-script changes still need real
+command output (for example `python3 scripts/check_doc_references.py`).
+
 ## Final Summary Format
 
 End every task with:

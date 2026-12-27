@@ -28,6 +28,21 @@ For trust-plane changes (permits, receipts, metering, idempotency, audit, or
 the governed MCP path), also run `make trust-release-gate` and paste the
 relevant proof output below. See [`docs/PROOF_MATRIX.md`](../docs/PROOF_MATRIX.md).
 
+### Repro and truth table (bug-fix / fuzz / behavioral fixes)
+
+When this PR claims a behavioral fix (especially race, idempotency, billing,
+or denial paths), post:
+
+1. **Repro** — exact commands that failed before the fix (or that still fail
+   on `main` without the patch), including inputs and exit codes.
+2. **Truth table** — rows of input → expected outcome → observed outcome
+   after the fix (success charge, denial with `credits_charged: "0"`,
+   replay same `receipt_id`, fail-closed error code, etc.).
+3. Drive the matching surface from
+   [`.claude/skills/verify/SKILL.md`](../.claude/skills/verify/SKILL.md) and
+   paste that output under Verification — do not treat the test suite alone
+   as evidence.
+
 ## Verification
 
 - [ ] I ran the changed code (tests, linters, or a live run) — not just wrote it
