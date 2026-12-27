@@ -31,6 +31,7 @@ of being called flaky.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
@@ -146,6 +147,47 @@ def _lose_receipt_commits(monkeypatch, *, failures: int | None) -> dict[str, int
                 await real_commit()
 
             session.commit = flaky_commit  # type: ignore[method-assign]
+            return session
+
+        return make_session
+
+    monkeypatch.setattr(
+        receipts_module, "get_session_factory", patched_get_session_factory
+    )
+    return state
+
+
+def _break_receipt_commits_and_rollbacks(monkeypatch, *, secret: str) -> dict[str, int]:
+    """Make every receipt COMMIT lose and every rollback fail too.
+
+    The commit error mimics a SQLAlchemy statement error whose rendered
+    text embeds the row's bound values (``secret`` stands in for them).
+    The rollback failure is what the Rule 4 warning in the receipts
+    service reports; its traceback would chain to that commit error,
+    which is exactly the leak the companion test pins shut.
+    """
+    real_get_session_factory = receipts_module.get_session_factory
+    state = {"rollbacks": 0}
+
+    def patched_get_session_factory():
+        maker = real_get_session_factory()
+
+        def make_session(*args: Any, **kwargs: Any):
+            session = maker(*args, **kwargs)
+
+            async def broken_commit() -> None:
+                raise OperationalError(
+                    f"INSERT INTO receipts (...) VALUES ('{secret}')",
+                    {},
+                    Exception("database is locked"),
+                )
+
+            async def broken_rollback() -> None:
+                state["rollbacks"] += 1
+                raise RuntimeError("rollback connection lost")
+
+            session.commit = broken_commit  # type: ignore[method-assign]
+            session.rollback = broken_rollback  # type: ignore[method-assign]
             return session
 
         return make_session
@@ -303,6 +345,60 @@ async def test_a_contended_receipt_insert_is_restarted_until_it_lands(
     assert ok, reason
     assert stored is not None
     assert stored.receipt_id == receipt.receipt_id
+
+
+@pytest.mark.anyio
+async def test_a_failed_receipt_rollback_never_logs_commit_error_text(
+    client: AsyncClient, clean_database: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The rollback warning names the failure's type and nothing more.
+
+    Rule 4 gave the rollback handler a warning log; PR #886 review
+    pointed out that ``exc_info=True`` there prints a traceback chained
+    to the commit error, and a SQLAlchemy statement error's text embeds
+    the receipt row's bound values. The handler now logs the rollback
+    exception's type name only, so the marker planted in the commit
+    error's statement text must not appear in the receipts log even
+    though every attempt's rollback fails.
+    """
+    provisioned = await provision_agent_wallet(client)
+    permit = await create_tool_permit(
+        client,
+        wallet_id=provisioned["agent_wallet_id"],
+        key_id=provisioned["key_id"],
+        tool_name="receipt-rollback-log-privacy",
+        idem_key="receipt-rollback-log-privacy-permit-0",
+    )
+    secret = "stored-receipt-marker-9c41"
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        state = _break_receipt_commits_and_rollbacks(monkeypatch, secret=secret)
+        with caplog.at_level(logging.WARNING, logger="app.services.receipts"):
+            with pytest.raises(ReceiptWriteContendedError):
+                await get_receipt_service().create_receipt(
+                    permit_id=permit["permit_id"],
+                    wallet_id=provisioned["agent_wallet_id"],
+                    key_id=provisioned["key_id"],
+                    tool="receipt-rollback-log-privacy",
+                    request_payload={"message": "before"},
+                    response_payload={"message": "after"},
+                    ledger_entry_id=None,
+                    credits_authorized=Decimal("2"),
+                    credits_charged=Decimal("0"),
+                    outcome="denied",
+                    audit_event_id=None,
+                    reason_code="permit_budget_exceeded",
+                )
+
+    assert state["rollbacks"] == WRITE_CONFLICT_MAX_ATTEMPTS
+    formatter = logging.Formatter()
+    receipts_log = "\n".join(
+        formatter.format(record)
+        for record in caplog.records
+        if record.name == "app.services.receipts"
+    )
+    assert secret not in receipts_log
+    assert "RuntimeError" in receipts_log
 
 
 @pytest.mark.anyio

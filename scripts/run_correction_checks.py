@@ -29,6 +29,9 @@ Usage:
 
 --strict exits 1 if any rule reports findings. That is the future required
 mode; do not use it in CI without Christopher's approval for each rule.
+A ruff process that exits non-zero did not evaluate Rules 1 and 3, and the
+runner exits 1. ``--exit-zero`` covers lint findings only. An unreadable
+config is a failed check.
 """
 
 from __future__ import annotations
@@ -42,6 +45,16 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUFF_CONFIG = REPO_ROOT / "tools" / "correction_checks" / "ruff-report-only.toml"
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class RuffInvocationError(RuntimeError):
+    """Ruff did not evaluate Rules 1 and 3."""
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_ESCAPE.sub("", text)
+
 
 GUIDANCE = {
     "BLE001": (
@@ -86,8 +99,17 @@ def run_ruff_rules() -> dict[str, int]:
         capture_output=True,
         text=True,
     )
+    # --exit-zero forces lint findings to exit 0. Any other status means the
+    # rules were not evaluated (unreadable config, bad invocation). An empty
+    # report is not a clean tree.
+    if proc.returncode != 0:
+        detail = _strip_ansi(proc.stderr or proc.stdout or "").strip()
+        print(f"ruff: exited {proc.returncode}; Rules 1 and 3 were not evaluated")
+        if detail:
+            print(detail)
+        raise RuffInvocationError(detail or f"ruff exited {proc.returncode}")
     counts: dict[str, int] = {}
-    for line in proc.stdout.splitlines():
+    for line in _strip_ansi(proc.stdout).splitlines():
         match = re.match(r"\s*(\d+)\s+([A-Z]+\d+)\s+", line)
         if match:
             counts[match.group(2)] = int(match.group(1))
@@ -146,13 +168,21 @@ def main(argv: list[str] | None = None) -> int:
 
     print("=== Correction-to-check rules — REPORT-ONLY (nothing blocks) ===\n")
     print("Rule 1 + Rule 3 (Ruff, report-only config):")
-    counts = run_ruff_rules()
+    ruff_failed = False
+    try:
+        counts = run_ruff_rules()
+    except RuffInvocationError:
+        ruff_failed = True
+        counts = {}
     total_ruff = 0
-    for code in sorted(counts):
-        print(f"  {code}: {counts[code]}  — {GUIDANCE.get(code, '')}")
-        total_ruff += counts[code]
-    if not counts:
-        print("  (no findings)")
+    if ruff_failed:
+        print("  (not checked)")
+    else:
+        for code in sorted(counts):
+            print(f"  {code}: {counts[code]}  — {GUIDANCE.get(code, '')}")
+            total_ruff += counts[code]
+        if not counts:
+            print("  (no findings)")
     print("\nRule 2 (literal tool names in permit-minting code):")
     literal_findings = run_literal_check(args.strict)
     mypy_findings = None
@@ -161,6 +191,12 @@ def main(argv: list[str] | None = None) -> int:
         mypy_findings = run_mypy_rule()
 
     total = total_ruff + literal_findings + (mypy_findings or 0)
+    if ruff_failed:
+        print(
+            "\nSummary: Rules 1 and 3 were not checked because ruff failed. "
+            f"Literal-tool-name findings: {literal_findings}. Exit code is 1."
+        )
+        return 1
     print(
         f"\nSummary (report-only): {total} finding(s) across all rules. "
         "Exit code stays 0 unless --strict was passed."
