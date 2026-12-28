@@ -64,6 +64,7 @@ from app.db.models import (
     ReceiptModel,
 )
 from app.main import CORE_TRUST_ROUTERS, app
+from app.routers import demo_keys, dev_keys
 from app.routers import awi as awi_router
 from app.routers import mcp as mcp_router
 from app.routers import receipts as receipts_router
@@ -99,10 +100,11 @@ sys.path.append(str(REPO_ROOT / "awi_sdk" / "python"))
 awi_sdk = importlib.import_module("awi_sdk")
 
 POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "").strip()
-requires_postgres = pytest.mark.skipif(
-    not POSTGRES_URL,
-    reason="TEST_POSTGRES_URL not set; Postgres-dialect charter coverage skipped",
+POSTGRES_SKIP = (
+    "owner: QA-BE (#556); TEST_POSTGRES_URL not set; "
+    "Postgres-dialect charter coverage skipped"
 )
+requires_postgres = pytest.mark.skipif(not POSTGRES_URL, reason=POSTGRES_SKIP)
 
 TOOL = "qa-be-556-echo"
 CORRELATION_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -128,7 +130,7 @@ def known_defect(
     return pytest.mark.xfail(
         strict=True,
         raises=raises,
-        reason=f"#556 {finding}: {summary} (docs/qa/QA-BE-556-report.md)",
+        reason=f"owner: QA-BE (#556); {finding}: {summary} (docs/qa/QA-BE-556-report.md)",
     )
 
 
@@ -327,7 +329,9 @@ def _scratch_postgres() -> Iterator[str]:
     try:
         _admin_execute(f'CREATE DATABASE "{name}"')
     except asyncpg.InsufficientPrivilegeError:
-        pytest.skip("TEST_POSTGRES_URL role cannot create a scratch database")
+        pytest.skip(
+            "owner: QA-BE (#556); TEST_POSTGRES_URL role cannot create a scratch database"
+        )
     url = make_url(as_sqlalchemy_url(POSTGRES_URL)).set(database=name)
     try:
         yield url.render_as_string(hide_password=False)
@@ -338,9 +342,7 @@ def _scratch_postgres() -> Iterator[str]:
 @pytest.fixture(scope="module")
 def postgres_url():
     if not POSTGRES_URL:
-        pytest.skip(
-            "TEST_POSTGRES_URL not set; Postgres-dialect charter coverage skipped"
-        )
+        pytest.skip(POSTGRES_SKIP)
     with _scratch_postgres() as url:
         _alembic(url, command.upgrade, "head")
         yield url
@@ -855,8 +857,7 @@ async def test_tc_be_004_revoked_and_expired_keys_fail_closed_immediately(
     path, revoked, expired = await _revoked_and_expired(client)
     for key in (revoked, expired, "unknown-key-value"):
         resp = await client.get(path, headers={"X-API-Key": key})
-        assert resp.status_code in {401, 403}, resp.text
-        assert _assert_error(resp, resp.status_code)["error"] == "invalid_api_key"
+        assert _assert_error(resp, 403)["error"] == "invalid_api_key"
     _assert_error(await client.get(path), 401)
 
 
@@ -880,7 +881,7 @@ async def test_tc_be_004_auth_failure_is_logged_with_request_id(
         resp = await client.get(
             path, headers={"X-API-Key": revoked, "X-Request-ID": "qa-be-004-request"}
         )
-    assert resp.status_code in {401, 403}
+    assert resp.status_code == 403
     app_logs = [r.getMessage() for r in caplog.records if r.name.startswith("app")]
     assert any("qa-be-004-request" in m or "request_id" in m for m in app_logs)
 
@@ -992,8 +993,17 @@ def test_tc_be_005_sqlite_alembic_check_is_clean(sqlite_migrated) -> None:
 @requires_postgres
 def test_tc_be_005_postgres_full_migration_round_trip() -> None:
     head, parent = _head_and_parent()
+    script = ScriptDirectory.from_config(_alembic_config())
+    revisions = [r.revision for r in reversed(list(script.walk_revisions()))]
+
+    def round_trip_every_revision(config: Config) -> None:
+        for revision in revisions:
+            command.upgrade(config, revision)
+            command.downgrade(config, "-1")
+            command.upgrade(config, revision)
+
     with _scratch_postgres() as url:
-        _alembic(url, command.upgrade, "head")
+        _alembic(url, round_trip_every_revision)
         version, tables = _postgres_state(url)
         assert version == head and CORE_TABLES <= tables
         _alembic(url, command.downgrade, "-1")
@@ -1035,7 +1045,7 @@ async def test_tc_be_006_unreachable_database_fails_request_without_hanging(
     tenant = await _tenant(client)
     async with _app_database(monkeypatch, _unreachable_postgres()) as engine:
         resp = await asyncio.wait_for(_verify_permit(client, tenant), timeout=10)
-        assert resp.status_code >= 500, resp.text
+        assert resp.status_code == 500, resp.text
         _assert_no_traceback(resp)
         assert engine.pool.checkedout() == 0
     assert (await _verify_permit(client, tenant)).status_code == 200
@@ -1112,7 +1122,7 @@ async def test_tc_be_006_postgres_pool_recovers_after_fault(
     client, monkeypatch, postgres_url, fault
 ) -> None:
     failed, recovered, hung = await _run_fault(client, monkeypatch, postgres_url, fault)
-    assert failed.status_code >= 500, failed.text
+    assert failed.status_code == 500, failed.text
     _assert_no_traceback(failed)
     assert recovered.status_code == 200, recovered.text
     assert recovered.json()["valid"] is True
@@ -1266,8 +1276,10 @@ async def test_tc_be_008_core_route_errors_share_one_schema(
     client, clean_database
 ) -> None:
     audited = 0
-    for module in CORE_TRUST_ROUTERS:
-        for route in iter_routes(module.router.routes):
+    routers = [module.router for module in CORE_TRUST_ROUTERS]
+    routers += [dev_keys.router, demo_keys.router, demo_keys.admin_router]
+    for router in routers:
+        for route in iter_routes(router.routes):
             if not isinstance(route, APIRoute):
                 continue
             path = re.sub(r"\{[^}]+\}", "qa-missing", route.path)
@@ -1351,6 +1363,24 @@ async def test_tc_be_008_rest_500_has_logged_correlation_id(
     detail = _assert_error(resp, 500)
     correlation_id = detail["correlation_id"]
     assert any(correlation_id in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.proof
+@known_defect("BUG-AMA-008", "AWI session creation 500 echoes the exception message")
+async def test_tc_be_008_awi_500_does_not_leak_internals(
+    client, clean_database, monkeypatch
+) -> None:
+    async def explode(_request):
+        raise RuntimeError("SELECT secret FROM wallets")
+
+    monkeypatch.setattr(awi_router.get_awi_session_manager(), "create_session", explode)
+    resp = await client.post(
+        "/v1/awi/sessions",
+        json={"target_url": "https://example.com"},
+        headers=BOOTSTRAP_HEADERS,
+    )
+    assert resp.status_code == 500, resp.text
+    assert "SELECT secret" not in resp.text
 
 
 # ---------------------------------------------------------------------------
