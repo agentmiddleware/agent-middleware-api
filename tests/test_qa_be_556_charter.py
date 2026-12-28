@@ -185,6 +185,18 @@ async def client():
 
 
 @pytest.fixture
+async def fresh_pool(clean_database):
+    """Bind the shared engine's pool to this test's event loop.
+
+    The pool's asyncio.Queue stays bound to whichever earlier test's loop first
+    waited on it, so concurrent requests need a pool created on the current loop.
+    """
+    await db_module.close_db()
+    yield
+    await db_module.close_db()
+
+
+@pytest.fixture
 def tool_calls():
     calls: list[str] = []
 
@@ -611,7 +623,7 @@ async def _assert_parallel_duplicates(client: httpx.AsyncClient, tool_calls: lis
 
 
 async def test_tc_be_002_ten_parallel_duplicates_process_once(
-    client, clean_database, tool_calls
+    client, fresh_pool, tool_calls
 ) -> None:
     await _assert_parallel_duplicates(client, tool_calls)
 
@@ -1217,7 +1229,7 @@ async def _assert_concurrent_permit_writes(client: httpx.AsyncClient) -> None:
 
 
 async def test_tc_be_007_fifty_parallel_writes_keep_unique_consistent_state(
-    client, clean_database
+    client, fresh_pool
 ) -> None:
     await _assert_concurrent_permit_writes(client)
 
