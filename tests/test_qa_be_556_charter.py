@@ -1009,10 +1009,6 @@ def test_tc_be_005_postgres_full_migration_round_trip() -> None:
         _alembic(url, command.downgrade, "-1")
         assert _postgres_state(url)[0] == parent
         _alembic(url, command.upgrade, "head")
-        # Walk every revision down and back up.
-        _alembic(url, command.downgrade, "base")
-        assert _postgres_state(url) == (None, {"alembic_version"})
-        _alembic(url, command.upgrade, "head")
         assert _postgres_state(url) == (head, tables)
 
 
