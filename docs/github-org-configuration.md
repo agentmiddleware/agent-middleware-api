@@ -393,12 +393,10 @@ notices. 661 old-namespace URLs in 49 files remain at this branch's head,
 nearly all inside dated records kept as written (`docs/qa/`,
 `docs/issue-resolution-2026-10-02/`), plus one each in `LICENSING.md` (part
 of the license-document drift above), `tests/test_site_agent_interface.py`
-and `server.json`. One is deliberately left:
-
-- `server.json` names the MCP Registry entry `io.github.PetrefiedThunder/...`
-  and gives `https://github.com/PetrefiedThunder/agent-middleware-api` as its
-  `repository.url`. That is the registry identity the publisher authenticated
-  as; changing it is a registry re-submission, not a link fix.
+and `server.json`. The root `server.json` was later retired (SEL-851): the
+canonical MCP Registry manifest is
+`agentmiddleware/agent-middleware/server.json`
+(`io.github.agentmiddleware/agent-middleware`).
 
 ## What this document does not do
 
