@@ -600,10 +600,7 @@ async def test_unknown_tool_fails_closed_without_dispatch_or_debit(
             headers=setup.provisioned["agent_headers"],
         )
 
-        assert (
-            "Tool not found: partner-unknown-tool"
-            in (response.json()["error"]["message"])
-        )
+        assert response.json()["error"]["message"] == "Tool not found"
         assert setup.executor_a.dispatch_count == 0
         assert setup.executor_b.dispatch_count == 0
         assert await _debit_count(wallet_id) == 0
