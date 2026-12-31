@@ -175,6 +175,28 @@ def build_configured_probe(settings: Settings) -> ProviderStatusProbe | None:
     return UpstreamStatusEndpointProbe(UpstreamMcpStatusProbe(configuration))
 
 
+def build_configured_probes(settings: Settings) -> list[ProviderStatusProbe]:
+    """One status probe per configured tool binding on the upstream.
+
+    Every binding shares the primary's URL, status endpoint, bearer token,
+    and timeouts (``configurations_from_settings`` varies only the tool name
+    and public tool id), so the lease-budget check in
+    ``build_configured_probe`` covers every probe built here. The primary
+    probe is first; with ``MCP_UPSTREAM_TOOLS`` unset the result is exactly
+    the historical single-probe list, and with no status URL it is empty.
+    """
+    primary = build_configured_probe(settings)
+    if primary is None:
+        return []
+    probes: list[ProviderStatusProbe] = [primary]
+    configurations = UpstreamMcpConfiguration.configurations_from_settings(settings)
+    for configuration in configurations[1:]:
+        probes.append(
+            UpstreamStatusEndpointProbe(UpstreamMcpStatusProbe(configuration))
+        )
+    return probes
+
+
 @dataclass(frozen=True)
 class ReconcileSweepResult:
     probed: int = 0
@@ -232,8 +254,9 @@ class DeliveryUncertainReconcileWorker:
 
     def __init__(
         self,
-        probe: ProviderStatusProbe | None,
+        probe: ProviderStatusProbe | None = None,
         *,
+        probes: Sequence[ProviderStatusProbe] | None = None,
         backoff_seconds: Sequence[int] | None = None,
         alert_age_seconds: int | None = None,
         limit: int | None = None,
@@ -247,7 +270,18 @@ class DeliveryUncertainReconcileWorker:
         receipt_service: ReceiptService | None = None,
     ) -> None:
         settings = get_settings()
-        self._probe = probe
+        if probes is not None:
+            selected = list(probes)
+        elif probe is not None:
+            selected = [probe]
+        else:
+            selected = []
+        # A probe is scoped to exactly one tool on one origin, and a parked
+        # call is only ever probed through its own binding: additional tools
+        # on the same upstream reconcile independently of the primary.
+        self._probes: dict[tuple[str, str], ProviderStatusProbe] = {
+            (item.public_tool_id, item.upstream_origin): item for item in selected
+        }
         self._backoff = tuple(
             backoff_seconds
             if backoff_seconds is not None
@@ -292,7 +326,7 @@ class DeliveryUncertainReconcileWorker:
 
     @classmethod
     def from_settings(cls) -> DeliveryUncertainReconcileWorker:
-        return cls(build_configured_probe(get_settings()))
+        return cls(probes=build_configured_probes(get_settings()))
 
     def _clock(self) -> datetime:
         return to_naive_utc(self._now())
@@ -319,7 +353,8 @@ class DeliveryUncertainReconcileWorker:
     async def _probe_and_resolve(
         self, call: ParkedCall, *, owner: str, counts: dict[str, int]
     ) -> None:
-        if self._probe is None:  # pragma: no cover - nothing is leased then
+        probe = self._probes.get((call.public_tool_id, call.upstream_origin))
+        if probe is None:  # pragma: no cover - nothing is leased then
             return
         valid, reason, _ = await self._receipts.verify_receipt(call.receipt_id)
         if not valid:
@@ -343,7 +378,7 @@ class DeliveryUncertainReconcileWorker:
         counts["probed"] += 1
         # No session is open here: the probe is network I/O only.
         try:
-            lookup = await self._probe.lookup(call)
+            lookup = await probe.lookup(call)
         except Exception as exc:  # noqa: BLE001 -- per-call probe failure is counted in probe_errors and warning-logged; the reconciliation sweep continues
             counts["probe_errors"] += 1
             logger.warning(
@@ -428,29 +463,30 @@ class DeliveryUncertainReconcileWorker:
             attempt.reconcile_status == RECONCILE_NOT_EXECUTED_REFUND_PENDING,
         )
         branches: list[ColumnElement[bool]] = [pending]
-        if self._probe is not None:
+        if self._probes:
             first_due = now - timedelta(seconds=self._backoff[0])
             parked_at = func.coalesce(attempt.completed_at, attempt.updated_at)
-            branches.append(
-                and_(
-                    cast(Any, attempt.reconcile_status).is_(None),
-                    cast(
-                        ColumnElement[bool],
-                        attempt.public_tool_id == self._probe.public_tool_id,
-                    ),
-                    cast(
-                        ColumnElement[bool],
-                        attempt.upstream_origin == self._probe.upstream_origin,
-                    ),
-                    or_(
-                        and_(
-                            cast(Any, attempt.reconcile_next_probe_at).is_(None),
-                            parked_at <= first_due,
+            for probe in self._probes.values():
+                branches.append(
+                    and_(
+                        cast(Any, attempt.reconcile_status).is_(None),
+                        cast(
+                            ColumnElement[bool],
+                            attempt.public_tool_id == probe.public_tool_id,
                         ),
-                        cast(Any, attempt.reconcile_next_probe_at) <= now,
-                    ),
+                        cast(
+                            ColumnElement[bool],
+                            attempt.upstream_origin == probe.upstream_origin,
+                        ),
+                        or_(
+                            and_(
+                                cast(Any, attempt.reconcile_next_probe_at).is_(None),
+                                parked_at <= first_due,
+                            ),
+                            cast(Any, attempt.reconcile_next_probe_at) <= now,
+                        ),
+                    )
                 )
-            )
         return [
             cast(ColumnElement[bool], attempt.state == _DELIVERY_UNCERTAIN),
             lease_free,
@@ -910,10 +946,7 @@ class DeliveryUncertainReconcileWorker:
                 continue
             self._alerted.add(row.attempt_id)
             alerts += 1
-            probeable = self._probe is not None and (
-                row.public_tool_id == self._probe.public_tool_id
-                and row.upstream_origin == self._probe.upstream_origin
-            )
+            probeable = (row.public_tool_id, row.upstream_origin) in self._probes
             logger.warning(
                 AGED_ALERT_EVENT,
                 extra={
