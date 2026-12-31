@@ -251,12 +251,15 @@ class Settings(BaseSettings):
         return [t.strip() for t in self.DEMO_ALLOWED_TOOLS.split(",") if t.strip()]
 
     # --- API key hash pepper ---
-    # Optional server-side secret mixed into stored API key digests with
-    # HMAC-SHA256. Empty (the default) keeps the legacy plain SHA-256
-    # behavior. When set, newly issued keys are stored peppered while keys
-    # stored before the pepper was set keep verifying, so no rotation of
-    # existing keys is needed. Changing or removing the pepper invalidates
-    # keys stored under it, so treat it like any other credential.
+    # Server-side secret mixed into stored API key digests and wallet-less
+    # agent-comms owner identities with HMAC-SHA256. Empty (the default) keeps
+    # the legacy plain SHA-256 behavior in local/dev/test only.
+    # Production-like boots refuse to start without at least 32 bytes after
+    # strip (see app.core.trust_mode); owner-identity minting also fails
+    # closed if it is missing there. When set, newly issued keys and owner
+    # digests are peppered while pre-pepper digests keep verifying. Changing
+    # or removing the pepper invalidates digests stored under it, so treat it
+    # like any other credential.
     API_KEY_PEPPER: SecretStr = SecretStr("")
 
     # --- Enterprise IGA bridge (OIDC -> PolicyBundle) ---

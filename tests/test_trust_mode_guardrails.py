@@ -18,6 +18,7 @@ from app.core.trust_mode import (
 
 VALID_SIGNING_PRIVATE_KEY_B64 = base64.b64encode(bytes(range(32))).decode()
 VALID_PRODUCTION_DATABASE_URL = "postgresql+asyncpg://user:pw@db.internal:5432/trust"
+VALID_API_KEY_PEPPER = "test-trust-mode-api-key-pepper-32b!"
 
 
 @pytest.mark.parametrize(
@@ -58,9 +59,41 @@ def test_production_trust_mode_requires_signing_private_key():
             trust_mode_enabled=True,
             signing_private_key_b64="",
             allow_legacy_unpermitted_mcp=False,
+            api_key_pepper=VALID_API_KEY_PEPPER,
         )
 
     assert "TRUST_SIGNING_PRIVATE_KEY_B64" in str(exc_info.value)
+
+
+def test_production_trust_mode_requires_api_key_pepper():
+    with pytest.raises(TrustModeGuardrailError) as exc_info:
+        validate_trust_mode_config(
+            environment="production",
+            trust_mode_enabled=True,
+            signing_private_key_b64=VALID_SIGNING_PRIVATE_KEY_B64,
+            allow_legacy_unpermitted_mcp=False,
+            enable_proof_surfaces=False,
+            database_url=VALID_PRODUCTION_DATABASE_URL,
+            api_key_pepper="",
+        )
+
+    assert "API_KEY_PEPPER" in str(exc_info.value)
+
+
+@pytest.mark.parametrize("api_key_pepper", ["short", "   ", "x" * 31])
+def test_production_trust_mode_rejects_weak_api_key_pepper(api_key_pepper: str):
+    with pytest.raises(TrustModeGuardrailError) as exc_info:
+        validate_trust_mode_config(
+            environment="production",
+            trust_mode_enabled=True,
+            signing_private_key_b64=VALID_SIGNING_PRIVATE_KEY_B64,
+            allow_legacy_unpermitted_mcp=False,
+            enable_proof_surfaces=False,
+            database_url=VALID_PRODUCTION_DATABASE_URL,
+            api_key_pepper=api_key_pepper,
+        )
+
+    assert "API_KEY_PEPPER" in str(exc_info.value)
 
 
 @pytest.mark.parametrize(
@@ -106,6 +139,7 @@ def test_production_trust_mode_reports_all_fail_closed_violations():
     message = str(exc_info.value)
     assert "TRUST_SIGNING_PRIVATE_KEY_B64" in message
     assert "ALLOW_LEGACY_UNPERMITTED_MCP" in message
+    assert "API_KEY_PEPPER" in message
 
 
 @pytest.mark.parametrize("allow_legacy_unpermitted_mcp", [False, True])
@@ -155,6 +189,7 @@ def test_settings_wrapper_uses_environment_field():
         DEBUG=False,
         WEBAUTHN_ALLOW_MOCK=False,
         DATABASE_URL=VALID_PRODUCTION_DATABASE_URL,
+        API_KEY_PEPPER=VALID_API_KEY_PEPPER,
     )
 
     validate_trust_mode_guardrails(settings)
@@ -187,6 +222,7 @@ def test_production_accepts_public_mcp_disabled():
         enable_proof_surfaces=False,
         enable_public_mcp_endpoint=False,
         database_url=VALID_PRODUCTION_DATABASE_URL,
+        api_key_pepper=VALID_API_KEY_PEPPER,
     )
 
 
@@ -268,6 +304,7 @@ def test_production_accepts_a_postgres_database_url():
         allow_legacy_unpermitted_mcp=False,
         enable_proof_surfaces=False,
         database_url=VALID_PRODUCTION_DATABASE_URL,
+        api_key_pepper=VALID_API_KEY_PEPPER,
     )
 
 
@@ -338,6 +375,7 @@ def test_production_accepts_isolated_or_disabled_sandbox_backend(backend: str):
         enable_proof_surfaces=False,
         database_url=VALID_PRODUCTION_DATABASE_URL,
         behavioral_sandbox_python_backend=backend,
+        api_key_pepper=VALID_API_KEY_PEPPER,
     )
 
 

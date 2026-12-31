@@ -226,6 +226,7 @@ def _production_config(**overrides: Any) -> dict[str, Any]:
         enable_proof_surfaces=False,
         database_url="postgresql+asyncpg://u:p@db.internal/app",
         redis_url="redis://cache.internal:6379/0",
+        api_key_pepper="test-kms-signer-api-key-pepper-32b!",
     )
     config.update(overrides)
     return config
