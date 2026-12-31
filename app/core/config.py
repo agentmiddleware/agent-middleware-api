@@ -628,6 +628,11 @@ class Settings(BaseSettings):
     # by design and is safe to display.
     STRIPE_SECRET_KEY: SecretStr = SecretStr("")
     STRIPE_WEBHOOK_SECRET: SecretStr = SecretStr("")
+    # Stripe issues a separate signing secret per registered webhook
+    # endpoint. Set this when the Identity/KYC endpoint is registered
+    # separately from the payments endpoint; empty falls back to
+    # STRIPE_WEBHOOK_SECRET (single-endpoint registrations).
+    STRIPE_IDENTITY_WEBHOOK_SECRET: SecretStr = SecretStr("")
     STRIPE_PUBLISHABLE_KEY: str = ""
 
     # --- KYC Verification ---
