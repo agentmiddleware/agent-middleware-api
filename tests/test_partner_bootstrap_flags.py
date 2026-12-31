@@ -44,7 +44,11 @@ class _FakeClient:
         if path == "/v1/billing/wallets/agent":
             return _FakeResponse({"wallet_id": "wal_agent"})
         return _FakeResponse(
-            {"api_key": "b2a_test", "key_id": "key_1", "key_prefix": "b2a_test"}
+            {
+                "api_key": "b2a_test_full_secret_value",
+                "key_id": "key_1",
+                "key_prefix": "b2a_test",
+            }
         )
 
 
@@ -82,7 +86,7 @@ def test_bounds_flags_reach_request_bodies(monkeypatch):
     assert posts["/v1/billing/wallets/agent"]["daily_limit"] == 250.0
     assert posts["/v1/api-keys"]["expires_in_days"] == 30
     assert posts["/v1/api-keys"]["max_uses"] == 1000
-    assert result["api_key"] == "b2a_test"
+    assert result["api_key"] == "b2a_test_full_secret_value"
 
 
 def test_bounds_default_to_absent(monkeypatch):
@@ -92,7 +96,7 @@ def test_bounds_default_to_absent(monkeypatch):
     assert "max_uses" not in posts["/v1/api-keys"]
 
 
-@pytest.mark.parametrize("mode", ["--key-only", "--json", None])
+@pytest.mark.parametrize("mode", ["--key-only", "--json", "human-tty"])
 def test_cli_output_modes_keep_status_and_bootstrap_key_out_of_stdout(
     monkeypatch, capsys, mode
 ):
@@ -107,8 +111,11 @@ def test_cli_output_modes_keep_status_and_bootstrap_key_out_of_stdout(
         "--agent-id",
         "synthetic-agent",
     ]
-    if mode:
+    if mode in {"--key-only", "--json"}:
         arguments.append(mode)
+    else:
+        # Human summary on a TTY writes a 0600 tempfile; never prints the key.
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(sys, "argv", arguments)
     assert bootstrap.main() == 0
     captured = capsys.readouterr()
@@ -116,9 +123,12 @@ def test_cli_output_modes_keep_status_and_bootstrap_key_out_of_stdout(
     assert "[created]" in captured.err
     assert "[created]" not in captured.out
     if mode == "--key-only":
-        assert captured.out == "b2a_test\n"
+        assert captured.out == "b2a_test_full_secret_value\n"
     elif mode == "--json":
-        assert json.loads(captured.out)["api_key"] == "b2a_test"
+        assert json.loads(captured.out)["api_key"] == "b2a_test_full_secret_value"
     else:
         assert captured.out.startswith("Partner API key bootstrap OK\n")
-        assert "api_key (once):     b2a_test\n" in captured.out
+        assert "b2a_test_full_secret_value" not in captured.out
+        assert "key_prefix:         b2a_test\n" in captured.out
+        assert "written to " in captured.out
+        assert "mode 0600" in captured.out
