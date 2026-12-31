@@ -719,7 +719,9 @@ async def test_governed_tool_failure_returns_refunded_receipt(client, clean_data
 
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload["error"]["message"] == "tool exploded"
+    assert payload["error"]["message"] == "tool_execution_failed"
+    assert "tool exploded" not in resp.text
+    assert "request_id" in payload["error"]["data"]
     receipt = payload["error"]["data"]["receipt"]
     assert receipt["outcome"] == "failed_refunded"
     assert receipt["ledger_entry_id"]
@@ -804,11 +806,18 @@ async def test_governed_refund_failure_keeps_permit_budget_reserved(
 
     assert first.status_code == 200
     assert first.json()["error"]["code"] == -32603
-    # The reason names the tool's own error; the refund store's text stays
-    # server-side (server log and audit event), as on the upstream path.
-    assert first.json()["error"]["message"] == "refund_failed; tool_error:tool exploded"
+    # SEL-832/SEL-686: the client sees the bare refund_failed code; the tool's
+    # text and the refund store's text stay server-side (log + audit).
+    assert first.json()["error"]["message"] == "refund_failed"
+    assert "tool exploded" not in first.text
     assert "refund down" not in first.text
-    assert replay.json()["error"] == first.json()["error"]
+    assert "request_id" in first.json()["error"]["data"]
+    assert replay.json()["error"]["message"] == first.json()["error"]["message"]
+    assert replay.json()["error"]["code"] == first.json()["error"]["code"]
+    assert (
+        replay.json()["error"]["data"]["receipt"]
+        == first.json()["error"]["data"]["receipt"]
+    )
     receipt = first.json()["error"]["data"]["receipt"]
     assert receipt["outcome"] == "failed_unrefunded"
     assert receipt["ledger_entry_id"]

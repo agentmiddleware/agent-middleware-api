@@ -21,12 +21,13 @@ import inspect
 import json
 import logging
 import math
+import re
 import uuid
 from dataclasses import asdict
 from decimal import Decimal
 from typing import Any, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, Field, model_validator
 from sqlalchemy.exc import IntegrityError
@@ -179,7 +180,12 @@ class ToolExecutionError(RuntimeError):
 
 
 class GovernedToolError(RuntimeError):
-    """Terminal governed-call error that can carry a signed receipt."""
+    """Terminal governed-call error that can carry a signed receipt.
+
+    ``tool_originated`` marks a failure whose reason text came from a local
+    tool exception. The JSON-RPC / HTTP surfaces must never copy that text
+    onto the wire (SEL-832); they answer ``tool_execution_failed`` instead.
+    """
 
     def __init__(
         self,
@@ -189,12 +195,14 @@ class GovernedToolError(RuntimeError):
         extra_data: dict[str, Any] | None = None,
         status_code: int = 500,
         jsonrpc_code: int = -32603,
+        tool_originated: bool = False,
     ) -> None:
         super().__init__(reason)
         self.receipt = receipt
         self.extra_data = extra_data or {}
         self.status_code = status_code
         self.jsonrpc_code = jsonrpc_code
+        self.tool_originated = tool_originated
 
 
 class ToolPermissionDenied(PermissionError):
@@ -457,6 +465,7 @@ def _jsonrpc_error_response(
     message: str,
     data: dict[str, Any] | None = None,
 ) -> JSONResponse:
+    """Build a JSON-RPC error. ``message`` must be a canned public string."""
     mark_current_request(
         gateway_outcome="denied", reason_code="request_validation_denied"
     )
@@ -687,11 +696,17 @@ async def handle_messages(
                 ]
             )
         except InvalidIdempotencyKeyError as e:
-            return _jsonrpc_error_response(
-                request_id, -32602, str(e), e.as_error_data()
+            return _public_jsonrpc_error(
+                e,
+                request=request,
+                rpc_id=request_id,
+                code=-32602,
+                data=e.as_error_data(),
             )
         except GovernedRequestInvalid as e:
-            return _jsonrpc_error_response(request_id, -32602, str(e))
+            return _public_jsonrpc_error(
+                e, request=request, rpc_id=request_id, code=-32602
+            )
         try:
             result = await _handle_tools_call(
                 call_params,
@@ -716,23 +731,18 @@ async def handle_messages(
             mark_current_request(
                 gateway_outcome="unknown",
                 reason_code=(
-                    str(e)
+                    allowlisted_reason_code(str(e))
                     if isinstance(e, UpstreamAdmissionRejected)
                     else "human_approval_pending"
-                ),
+                )
+                or "human_approval_pending",
             )
-            error_payload: dict[str, Any] = {
-                "code": e.jsonrpc_code,
-                "message": str(e),
-            }
-            if e.data:
-                error_payload["data"] = e.data
-            return JSONResponse(
-                {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": error_payload,
-                }
+            return _public_jsonrpc_error(
+                e,
+                request=request,
+                rpc_id=request_id,
+                code=e.jsonrpc_code,
+                data=dict(e.data) if e.data else None,
             )
         except (
             IdempotencyInProgressError,
@@ -746,11 +756,9 @@ async def handle_messages(
             )
             # All five mean the same thing to a caller: nothing terminal was
             # recorded, retry the same idempotency key. -32005 is this
-            # surface's retryable code and str(e) carries which one it was, so
-            # a client can distinguish "a winner is mid-flight" from "the write
-            # lost its snapshot", "the audit chain stayed busy", "the receipt
-            # insert did" or "the permit write did" without any of them landing
-            # as internal_error.
+            # surface's retryable code. The public message is a canned string
+            # per exception class so a client can distinguish which write
+            # contended without exception text reaching the wire.
             #
             # Only a refusal that ran nothing reaches here as
             # AuditChainContendedError, ReceiptWriteContendedError or
@@ -763,15 +771,8 @@ async def handle_messages(
             # the base also carries permit_not_found,
             # dispatch_attempt_not_found and the budget denials, none of which
             # are retryable contention.
-            return JSONResponse(
-                {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": {
-                        "code": -32005,
-                        "message": str(e),
-                    },
-                }
+            return _public_jsonrpc_error(
+                e, request=request, rpc_id=request_id, code=-32005
             )
         except TerminalRecordContendedError as e:
             mark_current_request(
@@ -780,17 +781,15 @@ async def handle_messages(
             # The same contention, on the other side of the charge. Its own
             # code so a client cannot read it as either neighbour: -32005 would
             # invite the retry that runs a paid call again, and -32603 would
-            # bury a deliberated state in the unclassified channel.
-            return JSONResponse(
-                {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": {
-                        "code": e.jsonrpc_code,
-                        "message": e.reason,
-                        "data": _terminal_record_contended_data(e.reason),
-                    },
-                }
+            # bury a deliberated state in the unclassified channel. The reason
+            # is a stable code and stays on the wire; the request id joins it.
+            terminal_data = _terminal_record_contended_data(e.reason)
+            return _public_jsonrpc_error(
+                e,
+                request=request,
+                rpc_id=request_id,
+                code=e.jsonrpc_code,
+                data=terminal_data,
             )
         except ToolPermissionDenied as e:
             mark_current_request(
@@ -801,23 +800,17 @@ async def handle_messages(
                     fallback="tool_permission_denied",
                 ),
             )
-            error_payload = {
-                "code": -32003,
-                "message": str(e),
-            }
             data: dict[str, Any] = {}
             if e.receipt:
                 data["receipt"] = e.receipt
             if e.details:
                 data["details"] = e.details
-            if data:
-                error_payload["data"] = data
-            return JSONResponse(
-                {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": error_payload,
-                }
+            return _public_jsonrpc_error(
+                e,
+                request=request,
+                rpc_id=request_id,
+                code=-32003,
+                data=data or None,
             )
         except GovernedToolError as e:
             mark_current_request(
@@ -834,51 +827,32 @@ async def handle_messages(
                     fallback="governed_tool_error",
                 ),
             )
-            error_payload = {
-                "code": e.jsonrpc_code,
-                "message": str(e),
-            }
             error_data = dict(e.extra_data)
             if e.receipt:
                 error_data["receipt"] = e.receipt
-            if error_data:
-                error_payload["data"] = error_data
-            return JSONResponse(
-                {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": error_payload,
-                }
+            return _public_jsonrpc_error(
+                e,
+                request=request,
+                rpc_id=request_id,
+                code=e.jsonrpc_code,
+                data=error_data or None,
             )
         except PermissionError as e:
             mark_current_request(
                 gateway_outcome="denied", reason_code="tool_permission_denied"
             )
-            return JSONResponse(
-                {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": {
-                        "code": -32003,
-                        "message": str(e),
-                    },
-                }
+            return _public_jsonrpc_error(
+                e, request=request, rpc_id=request_id, code=-32003
             )
         except ToolExecutionError as e:
             mark_current_request(
                 gateway_outcome="failed", reason_code="tool_execution_failed"
             )
-            # Legacy (unpermitted) tool failure: compensation is complete and,
-            # as on the governed path, the message is the tool's own error.
-            return JSONResponse(
-                {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": {
-                        "code": -32603,
-                        "message": str(e),
-                    },
-                }
+            # Legacy (unpermitted) tool failure: compensation is complete.
+            # The tool's own error stays in the server log; the client gets
+            # a canned message and a request id.
+            return _public_jsonrpc_error(
+                e, request=request, rpc_id=request_id, code=-32603
             )
         except ValueError as e:
             code = _value_error_jsonrpc_code(str(e))
@@ -886,23 +860,25 @@ async def handle_messages(
                 mark_current_request(
                     gateway_outcome="failed", reason_code="internal_error"
                 )
-                error_payload = _internal_error(
-                    e, surface="/mcp/messages", request_id=request_id
+                return JSONResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": _internal_error(
+                            e, surface="/mcp/messages", request_id=request_id
+                        ),
+                    }
                 )
-            else:
-                mark_current_request(
-                    gateway_outcome="denied", reason_code="request_validation_denied"
-                )
-                error_payload = {"code": code, "message": str(e)}
-                conflict_data = getattr(e, "error_data", None)
-                if conflict_data:
-                    error_payload["data"] = conflict_data
-            return JSONResponse(
-                {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": error_payload,
-                }
+            mark_current_request(
+                gateway_outcome="denied", reason_code="request_validation_denied"
+            )
+            conflict_data = getattr(e, "error_data", None)
+            return _public_jsonrpc_error(
+                e,
+                request=request,
+                rpc_id=request_id,
+                code=code,
+                data=conflict_data if isinstance(conflict_data, dict) else None,
             )
         except Exception as e:  # noqa: BLE001 -- gateway boundary: any handler failure is marked failed and returned as a JSON-RPC internal_error response
             mark_current_request(gateway_outcome="failed", reason_code="internal_error")
@@ -3448,6 +3424,7 @@ async def _execute_registered_tool_inner(
                 receipt=receipt_payload,
                 status_code=500,
                 jsonrpc_code=-32603,
+                tool_originated=True,
             ) from exc
         raise ToolExecutionError(str(exc)) from exc
 
@@ -4868,12 +4845,22 @@ async def _raise_replayed_error(replay: Any) -> None:
         extra_data["dispatch"] = dispatch
     if replay.status_code == 403:
         raise ToolPermissionDenied(reason, receipt=receipt)
+    # Replayed local-tool failures keep the stored tool text server-side;
+    # classify them as tool-originated so the public message stays
+    # ``tool_execution_failed`` instead of the unclassified fallback.
+    # Do not key off outcome alone: upstream refunded failures also use
+    # ``failed_refunded`` with their own reason codes.
+    tool_originated = (
+        isinstance(receipt, dict)
+        and receipt.get("reason_code") == "tool_execution_failed"
+    )
     raise GovernedToolError(
         reason,
         receipt=receipt,
         extra_data=extra_data,
         status_code=replay.status_code,
         jsonrpc_code=_status_to_jsonrpc_code(replay.status_code, reason),
+        tool_originated=tool_originated,
     )
 
 
@@ -4962,6 +4949,293 @@ def _receipt_contention_after_effects() -> TerminalRecordContendedError:
 
 
 INTERNAL_ERROR_MESSAGE = "internal_error"
+
+# Public JSON-RPC / HTTP messages are canned constants. Exception text is
+# logged under a request id and never copied into the client payload (SEL-832).
+_MCP_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_JSONRPC_PUBLIC_MESSAGES: dict[int, str] = {
+    -32600: "Invalid Request",
+    -32601: "Method not found",
+    -32602: "Invalid params",
+    -32603: INTERNAL_ERROR_MESSAGE,
+    -32001: "Tool not found",
+    -32002: "Tool not executable",
+    -32003: "Permission denied",
+    -32004: "insufficient_funds",
+    -32005: "idempotency_in_progress",
+    -32007: "manual_review_required",
+    -32009: "idempotency_key_reused",
+}
+_PUBLIC_REASON_MESSAGES: dict[str, str] = {
+    code: code
+    for code in (
+        "Missing tool name",
+        "Missing wallet_id in mcpContext",
+        "Missing wallet_id",
+        "mcpContext and mcp_context differ; send only mcpContext",
+        "action_permit_denied",
+        "action_permit_required",
+        "action_quote_unsupported",
+        "action_tool_binding_required",
+        "demo_tool_not_allowed",
+        "duplicate_request_new_key",
+        "failed_refunded",
+        "idempotency_key_required",
+        "idempotency_key_required_for_human_approval",
+        "idempotency_in_progress",
+        "idempotency_key_reused",
+        "invalid_idempotency_key",
+        "insufficient_funds",
+        "key_tool_not_allowed",
+        "wallet_access_denied",
+        "wallet_frozen",
+        "wallet_expired",
+        "wallet_duplicate_request",
+        "wallet_scoped_key_required",
+        "wallet_velocity_exceeded",
+        "human_approval_pending",
+        "human_approval_unavailable",
+        "human_approval_rejected",
+        "human_approval_expired",
+        "human_approval_argument_mismatch",
+        "human_approval_price_mismatch",
+        "human_approval_request_mismatch",
+        "human_approval_request_rejected",
+        "human_approval_not_configured",
+        "human_approval_required",
+        "human_approval_consumed",
+        "quote_invalid",
+        "quote_not_found",
+        "quote_wallet_mismatch",
+        "quote_tool_mismatch",
+        "quote_expired",
+        "quote_already_consumed",
+        "ledger_write_contended",
+        "audit_chain_head_contention",
+        "receipt_write_contended",
+        "permit_write_contended",
+        "tool_execution_failed",
+        "tool_not_allowed",
+        "tool_permission_denied",
+        "refund_failed",
+        "refund_reconciliation_resolution_invalid",
+        "permit_required",
+        "permit_budget_exceeded",
+        "permit_budget_exceeds_wallet_balance",
+        "permit_aggregate_value_cap_exceeded",
+        "permit_constraint_unsupported_for_upstream",
+        "permit_denied",
+        "permit_not_found",
+        "permit_expired",
+        "permit_revoked",
+        "permit_forbidden_field",
+        "permit_key_mismatch",
+        "permit_max_calls_exceeded",
+        "permit_recipient_domain_mismatch",
+        "permit_scope_missing",
+        "permit_signature_invalid",
+        "permit_tool_not_allowed",
+        "permit_wallet_mismatch",
+        "policy_denied",
+        "policy_constraint_corrupt",
+        "daily_spend_limit_exceeded",
+        "daily_spend_unknown",
+        "max_cost_per_action_exceeded",
+        "service_category_not_allowed",
+        "risk_tier_not_allowed",
+        "real_effects_required",
+        "jev_risk_review_required",
+        "iga_algorithm_not_allowed",
+        "iga_audience_mismatch",
+        "iga_cap_store_unavailable",
+        "iga_config_invalid",
+        "iga_issuer_not_trusted",
+        "iga_max_uses_exceeded",
+        "iga_no_matching_role",
+        "iga_policy_inactive",
+        "iga_policy_not_found",
+        "iga_shared_cap_store_unavailable",
+        "iga_signature_invalid",
+        "iga_signing_key_not_found",
+        "iga_token_expired",
+        "iga_token_invalid",
+        "iga_token_malformed",
+        "iga_token_not_yet_valid",
+        "iga_tool_not_allowed",
+        "iga_velocity_exceeded",
+        "delivery_uncertain",
+        "response_rejected",
+        "upstream_returned_error",
+        "upstream_pre_dispatch_failed",
+        "upstream_prepare_failed",
+        "upstream_concurrency_saturated",
+        "upstream_circuit_open",
+        "wallet_guard_unavailable",
+        AUDIT_CHAIN_CONTENDED_AFTER_EFFECTS,
+        RECEIPT_WRITE_CONTENDED_AFTER_EFFECTS,
+    )
+}
+_PUBLIC_MESSAGE_BY_EXC_TYPE: dict[type[BaseException], str] = {
+    InvalidIdempotencyKeyError: "invalid_idempotency_key",
+    GovernedRequestInvalid: "Invalid params",
+    HumanApprovalPendingSignal: "human_approval_pending",
+    IdempotencyInProgressError: "idempotency_in_progress",
+    LedgerWriteContendedError: "ledger_write_contended",
+    AuditChainContendedError: "audit_chain_head_contention",
+    ReceiptWriteContendedError: "receipt_write_contended",
+    PermitWriteContendedError: "permit_write_contended",
+    ToolPermissionDenied: "Permission denied",
+    PermissionError: "Permission denied",
+    ToolExecutionError: "tool_execution_failed",
+}
+
+
+def _mcp_request_id(request: Request) -> str:
+    """Return a short correlation id from X-Request-ID, or a fresh uuid4 hex."""
+    raw = request.headers.get("x-request-id")
+    if raw is not None and _MCP_REQUEST_ID_RE.fullmatch(raw):
+        return raw
+    return uuid.uuid4().hex
+
+
+def _opaque_request_id(candidate: str | None = None) -> str:
+    """Return ``candidate`` when it matches the public id shape, else a fresh hex."""
+    if candidate is not None and _MCP_REQUEST_ID_RE.fullmatch(candidate):
+        return candidate
+    return uuid.uuid4().hex
+
+
+def _public_jsonrpc_message(exc: BaseException, *, code: int) -> str:
+    """Client message for ``exc``: stable reason codes pass through, rest is canned.
+
+    Tool-originated failures are classified by type before any text matching so
+    a tool cannot select a public contract string by mimicking one. Known
+    gateway reason codes are answered as their stored literal. ``refund_failed``
+    prefixes collapse to the bare code (SEL-686). Everything else falls back to
+    the canned message for ``code``.
+    """
+    if isinstance(exc, ToolExecutionError) or (
+        isinstance(exc, GovernedToolError) and exc.tool_originated
+    ):
+        return "tool_execution_failed"
+    text = str(exc)
+    canned = _PUBLIC_REASON_MESSAGES.get(text)
+    if canned is not None:
+        return canned
+    # Prefer the specific context-spelling refusal over the broad
+    # ``Invalid params`` collapse — adapters wrap it as
+    # ``Invalid params: mcpContext and mcp_context differ; …``.
+    if "mcpContext and mcp_context differ" in text:
+        return "mcpContext and mcp_context differ; send only mcpContext"
+    if text.startswith("Invalid params"):
+        return "Invalid params"
+    if text.startswith("invalid_idempotency_key"):
+        return "invalid_idempotency_key"
+    if text.startswith("Tool not found"):
+        return "Tool not found"
+    if text.startswith("Tool not executable"):
+        return "Tool not executable"
+    if text.startswith("permit_forbidden_field"):
+        return "permit_forbidden_field"
+    if text.startswith("refund_failed"):
+        return "refund_failed"
+    # Prefix match against allowlisted codes (e.g. wallet_scoped_key_required: …).
+    for code_name in _PUBLIC_REASON_MESSAGES:
+        if text == code_name or text.startswith(f"{code_name}:"):
+            return code_name
+    for exc_type, message in _PUBLIC_MESSAGE_BY_EXC_TYPE.items():
+        if isinstance(exc, exc_type):
+            return message
+    return _JSONRPC_PUBLIC_MESSAGES.get(code, INTERNAL_ERROR_MESSAGE)
+
+
+def _needs_client_request_id(message: str) -> bool:
+    """True when the public message hides exception text that lives in logs."""
+    return message in {
+        "tool_execution_failed",
+        "refund_failed",
+        INTERNAL_ERROR_MESSAGE,
+    }
+
+
+def _log_public_jsonrpc_message(
+    exc: BaseException,
+    *,
+    surface: str,
+    request_id: str,
+    code: int,
+) -> str:
+    """Log ``exc`` under ``request_id`` and return the canned public message."""
+    message = _public_jsonrpc_message(exc, code=code)
+    if _needs_client_request_id(message):
+        logger.exception(
+            "mcp_jsonrpc_error surface=%s request_id=%s code=%s class=%s",
+            surface,
+            request_id,
+            code,
+            type(exc).__name__,
+            exc_info=exc,
+        )
+    else:
+        logger.info(
+            "mcp_jsonrpc_denied surface=%s request_id=%s code=%s class=%s message=%s",
+            surface,
+            request_id,
+            code,
+            type(exc).__name__,
+            message,
+        )
+    return message
+
+
+def _public_jsonrpc_error(
+    exc: BaseException,
+    *,
+    request: Request,
+    rpc_id: str | int | float | None,
+    code: int,
+    data: dict[str, Any] | None = None,
+) -> JSONResponse:
+    """Log ``exc`` under a request id and return a public JSON-RPC error.
+
+    ``request_id`` is attached to ``error.data`` only when the public message
+    hides server-side exception text (tool / refund / internal failures). Stable
+    allowlisted denials keep a replay-identical body; the id still rides on
+    ``X-Request-ID``.
+    """
+    request_id = _mcp_request_id(request)
+    message = _log_public_jsonrpc_message(
+        exc, surface="/mcp/messages", request_id=request_id, code=code
+    )
+    payload_data = dict(data or {})
+    if _needs_client_request_id(message):
+        payload_data["request_id"] = request_id
+    error_payload: dict[str, Any] = {
+        "code": code,
+        "message": message,
+    }
+    if payload_data:
+        error_payload["data"] = payload_data
+    response = JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "error": error_payload})
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
+def _invoke_public_message(exc: BaseException) -> str:
+    """Canned client message for the legacy HTTP invoke route."""
+    return _public_jsonrpc_message(exc, code=-32603)
+
+
+def _invoke_log_error(exc: BaseException, request_id: str) -> str:
+    """Log the error class under ``request_id``; return the canned message."""
+    logger.exception(
+        "mcp_invoke_error surface=/mcp/tools/{service_id}/invoke "
+        "request_id=%s class=%s",
+        request_id,
+        type(exc).__name__,
+        exc_info=exc,
+    )
+    return _invoke_public_message(exc)
 
 
 def _internal_error(
@@ -5160,6 +5434,7 @@ async def invoke_tool(
     service_id: str,
     request: ToolCallRequest,
     http_request: Request,
+    response: Response,
     auth: AuthContext = Depends(get_auth_context),
     money: AgentMoney = Depends(get_agent_money),
 ) -> ToolCallResponse:
@@ -5208,9 +5483,11 @@ async def invoke_tool(
         mark_current_request(
             gateway_outcome="denied", reason_code="request_validation_denied"
         )
+        rid = _mcp_request_id(http_request)
         raise HTTPException(
             status_code=400,
-            detail={"message": str(exc), **exc.as_error_data()},
+            detail={"message": _invoke_log_error(exc, rid), **exc.as_error_data()},
+            headers={"X-Request-ID": rid},
         ) from exc
 
     mcp_payload = {
@@ -5241,22 +5518,28 @@ async def invoke_tool(
         return ToolCallResponse(**response_payload)
     except UpstreamAdmissionRejected as exc:
         mark_current_request(gateway_outcome="unknown", reason_code=str(exc))
+        rid = _mcp_request_id(http_request)
+        public = _invoke_log_error(exc, rid)
         raise HTTPException(
             status_code=exc.status_code,
             detail={
-                "error": str(exc),
-                "reason_code": str(exc),
+                "error": public,
+                "reason_code": public,
                 "retry_after_seconds": exc.data.get("retry_after_seconds"),
             },
+            headers={"X-Request-ID": rid},
         ) from exc
     except HumanApprovalPendingSignal as exc:
         mark_current_request(
             gateway_outcome="unknown", reason_code="human_approval_pending"
         )
-        detail: dict[str, Any] = {"error": str(exc)}
+        rid = _mcp_request_id(http_request)
+        detail: dict[str, Any] = {"error": _invoke_log_error(exc, rid)}
         if exc.data:
             detail["approval"] = exc.data
-        raise HTTPException(status_code=exc.status_code, detail=detail)
+        raise HTTPException(
+            status_code=exc.status_code, detail=detail, headers={"X-Request-ID": rid}
+        )
     except (
         IdempotencyInProgressError,
         LedgerWriteContendedError,
@@ -5291,9 +5574,11 @@ async def invoke_tool(
         # A contention loss whose effects committed does not arrive here at
         # all: the five receipt sites and the audit site re-raise it as
         # TerminalRecordContendedError, which the next branch answers.
+        rid = _mcp_request_id(http_request)
         raise HTTPException(
             status_code=409,
-            detail={"error": str(exc)},
+            detail={"error": _invoke_log_error(exc, rid)},
+            headers={"X-Request-ID": rid},
         ) from exc
     except TerminalRecordContendedError as exc:
         mark_current_request(
@@ -5304,9 +5589,12 @@ async def invoke_tool(
         # What changes is the body: a named reason and its remediation instead
         # of an opaque internal_error, matching the -32007 the JSON-RPC
         # surfaces return for the identical state.
+        rid = _mcp_request_id(http_request)
+        _invoke_log_error(exc, rid)
         raise HTTPException(
             status_code=exc.status_code,
             detail=_terminal_record_contended_data(exc.reason),
+            headers={"X-Request-ID": rid},
         ) from exc
     except ToolPermissionDenied as exc:
         mark_current_request(
@@ -5317,12 +5605,15 @@ async def invoke_tool(
                 fallback="tool_permission_denied",
             ),
         )
-        detail = {"error": str(exc)}
+        rid = _mcp_request_id(http_request)
+        detail = {"error": _invoke_log_error(exc, rid)}
         if exc.receipt:
             detail["receipt"] = exc.receipt
         if exc.details:
             detail["details"] = exc.details
-        raise HTTPException(status_code=403, detail=detail)
+        raise HTTPException(
+            status_code=403, detail=detail, headers={"X-Request-ID": rid}
+        )
     except GovernedToolError as exc:
         mark_current_request(
             gateway_outcome=(
@@ -5338,24 +5629,37 @@ async def invoke_tool(
                 fallback="governed_tool_error",
             ),
         )
-        detail = {"error": str(exc)}
+        rid = _mcp_request_id(http_request)
+        detail = {"error": _invoke_log_error(exc, rid)}
         if exc.receipt:
             detail["receipt"] = exc.receipt
         detail.update(exc.extra_data)
-        raise HTTPException(status_code=exc.status_code, detail=detail)
+        raise HTTPException(
+            status_code=exc.status_code, detail=detail, headers={"X-Request-ID": rid}
+        )
     except PermissionError as exc:
         mark_current_request(
             gateway_outcome="denied", reason_code="tool_permission_denied"
         )
-        raise HTTPException(status_code=403, detail=str(exc))
+        rid = _mcp_request_id(http_request)
+        raise HTTPException(
+            status_code=403,
+            detail=_invoke_log_error(exc, rid),
+            headers={"X-Request-ID": rid},
+        )
     except ToolExecutionError as exc:
         mark_current_request(
             gateway_outcome="failed", reason_code="tool_execution_failed"
         )
-        # Legacy (unpermitted) tool failure: compensation is complete and the
-        # message is the tool's own error, as on the governed path.
+        # Legacy (unpermitted) tool failure: compensation is complete. The
+        # tool's own error stays in the server log under the request id.
+        rid = _mcp_request_id(http_request)
+        _invoke_log_error(exc, rid)
+        response.headers["X-Request-ID"] = rid
+        public = "tool_execution_failed"
         return ToolCallResponse(
-            content=[{"type": "text", "text": f"Error: {exc}"}],
+            content=[{"type": "text", "text": f"Error: {public}"}],
+            structuredContent={"error": public},
             isError=True,
         )
     except ValueError as exc:
@@ -5381,6 +5685,8 @@ async def invoke_tool(
             ),
             reason_code=event_reason,
         )
+        # Allowlisted ValueError reasons are already the public contract
+        # (insufficient_funds, tool_not_found, …). Do not rewrite them.
         if message == "idempotency_key_reused":
             raise HTTPException(status_code=409, detail=message)
         if message == "insufficient_funds":

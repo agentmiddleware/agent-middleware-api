@@ -138,13 +138,13 @@ or Sentinel recovers.
 | `refund_failed` | The tool/dispatch failed and its debit could not be refunded; an operator work item is pending. | Do not retry the action; complete and verify refund reconciliation first. |
 | `failed_refunded` | Reconciliation finalized a stale prepared or otherwise confirmed failure and compensated any debit. | Inspect adjacent dispatch error/audit context for the underlying cause; use a new key only for an intentional retry. |
 
-For `refund_failed`, the API error names the tool's own error after the
-reason (`refund_failed; tool_error:…` for a local tool,
-`refund_failed; upstream_error:…` for a configured upstream tool) and may
-append `audit_failed`. The refund store's and audit store's own text never
-travels: it is kept in the server log and the linked audit event. The
-portable receipt signs only the stable `refund_failed` reason; refund
-reconciliation state remains adjacent API/audit context.
+For `refund_failed`, the API error message is the bare reason code. The
+tool's own text (`tool_error:…` / `upstream_error:…`) and any
+`audit_failed` marker stay in the server log (under the response's
+`request_id`) and the linked audit event — they do not travel on the wire
+(SEL-686 / SEL-832). The portable receipt signs only the stable
+`refund_failed` reason; refund reconciliation state remains adjacent
+API/audit context.
 
 ### Retryable reservation contention
 
