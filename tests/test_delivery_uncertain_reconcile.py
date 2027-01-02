@@ -64,6 +64,7 @@ from app.services.upstream_reconcile import (
     ProviderOutcome,
     UpstreamStatusEndpointProbe,
     build_configured_probe,
+    build_configured_probes,
     quiescence_allowance_seconds,
     resolution_event_id,
 )
@@ -642,6 +643,29 @@ async def test_tool_without_status_endpoint_stays_in_manual_review(
 
 
 @pytest.mark.anyio
+async def test_worker_probes_every_configured_tool_binding(
+    client: AsyncClient, clean_database
+) -> None:
+    tools = ["reconcile-multi-a", "reconcile-multi-b"]
+    parked = []
+    for index, tool in enumerate(tools):
+        try:
+            parked.append(await _park(client, tool, f"mb-{index}"))
+        finally:
+            get_service_registry().unregister_local(tool)
+    clock = {"now": max(p.dispatched for p in parked) + timedelta(days=1)}
+    probes = [ScriptedProbe(tool, ProviderOutcome.EXECUTED) for tool in tools]
+    sweep = await _worker(None, clock, probes=probes).run_once()
+    assert (sweep.probed, sweep.resolved_executed) == (2, 2)
+    # Each probe saw only its own tool's parked call.
+    for probe, call in zip(probes, parked, strict=True):
+        assert [seen.attempt_id for seen in probe.seen] == [call.attempt.attempt_id]
+    for call in parked:
+        row = await _attempt(call.attempt.attempt_id)
+        assert row.reconcile_status == "executed"
+
+
+@pytest.mark.anyio
 async def test_age_alerts_page_past_the_first_batch(
     client: AsyncClient, clean_database, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -959,6 +983,35 @@ def test_configured_probe_requires_status_url_and_quiescence_floors() -> None:
         quiescence_allowance_seconds(
             Settings(**base, UPSTREAM_RECONCILE_CLOCK_SKEW_SECONDS=-1)
         )
+
+
+def test_configured_probes_cover_every_configured_tool() -> None:
+    base = {
+        "MCP_UPSTREAM_ENABLED": True,
+        "MCP_UPSTREAM_URL": "https://partner.example.com/mcp",
+        "MCP_UPSTREAM_TOOL_NAME": "partner_tool",
+        "MCP_UPSTREAM_PUBLIC_TOOL_ID": "partner.tool",
+        "MCP_UPSTREAM_BEARER_TOKEN": SecretStr(TOKEN),
+        "MCP_UPSTREAM_CREDITS_PER_CALL": Decimal("1"),
+    }
+    tools = json.dumps(
+        [{"tool_name": "partner_second", "public_tool_id": "partner.second"}]
+    )
+    # No status endpoint: no probes, however many tools are configured.
+    assert build_configured_probes(Settings(**base, MCP_UPSTREAM_TOOLS=tools)) == []
+    # One probe per binding, primary first, all on the upstream's origin.
+    probes = build_configured_probes(
+        Settings(**base, MCP_UPSTREAM_STATUS_URL=STATUS_URL, MCP_UPSTREAM_TOOLS=tools)
+    )
+    assert [(probe.public_tool_id, probe.upstream_origin) for probe in probes] == [
+        ("partner.tool", "https://partner.example.com"),
+        ("partner.second", "https://partner.example.com"),
+    ]
+    # MCP_UPSTREAM_TOOLS unset: exactly the historical single probe.
+    single = build_configured_probes(
+        Settings(**base, MCP_UPSTREAM_STATUS_URL=STATUS_URL)
+    )
+    assert [probe.public_tool_id for probe in single] == ["partner.tool"]
 
 
 @pytest.mark.anyio
