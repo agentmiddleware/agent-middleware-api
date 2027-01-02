@@ -12,6 +12,8 @@
   let userPicked = false;
 
   // Keep the published table as the source for every view, including no JS.
+  // cells[column.cellIndex] is safe only while the matrix has no colspan or
+  // rowspan; the published table is a regular grid today.
   function update() {
     const pair = against.value !== "all";
     table.classList.toggle("matrix-pair", pair);

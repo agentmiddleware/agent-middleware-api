@@ -2174,6 +2174,51 @@ def test_comparison_page_names_alternatives_and_refuses_superlatives(
     assert "hold no" in text and "certification" in text
 
 
+def test_compare_retry_figure_background_follows_theme_token() -> None:
+    """High-contrast mode remaps --home-* tokens; a fixed light hex does not.
+
+    The retry figure paints with --compare-bg. If that token is a bare light
+    color such as #fcfcfa, high-contrast remapping turns figure text light
+    while the fill stays near-white and contrast collapses (~1:1). Binding
+    --compare-bg to --home-soft (or --home-bg) keeps the figure readable.
+    """
+
+    stylesheet = (SITE / "compare" / "compare.css").read_text(encoding="utf-8")
+    page_block = re.search(
+        r"\.compare-page\s*\{([^}]*)\}",
+        stylesheet,
+        flags=re.DOTALL,
+    )
+    figure_block = re.search(
+        r"\.retry-figure\s*\{([^}]*)\}",
+        stylesheet,
+        flags=re.DOTALL,
+    )
+    assert page_block and figure_block, (
+        "compare.css missing .compare-page or .retry-figure"
+    )
+
+    compare_bg = re.search(
+        r"--compare-bg\s*:\s*([^;]+);",
+        page_block.group(1),
+    )
+    figure_background = re.search(
+        r"background\s*:\s*([^;]+);",
+        figure_block.group(1),
+    )
+    assert compare_bg is not None, ".compare-page must define --compare-bg"
+    assert figure_background is not None, ".retry-figure must set background"
+
+    token = compare_bg.group(1).strip()
+    assert re.fullmatch(r"var\(--home-(?:soft|bg)\)", token), (
+        f"--compare-bg must be a remappable theme token, got {token!r}"
+    )
+    assert "#fcfcfa" not in token.casefold(), (
+        "--compare-bg must not hard-code the light fill that breaks high contrast"
+    )
+    assert figure_background.group(1).strip() == "var(--compare-bg)"
+
+
 def test_local_site_assets_exist() -> None:
     for path in (
         SITE / "styles.css",
@@ -2191,6 +2236,8 @@ def test_local_site_assets_exist() -> None:
         SITE / "proof" / "index.html",
         SITE / "proof" / "proof.js",
         SITE / "compare" / "index.html",
+        SITE / "compare" / "compare.css",
+        SITE / "compare" / "compare.js",
         SITE / "demo-key" / "index.html",
         SITE / "demo-key" / "demo-key.js",
         SITE / "404.html",
